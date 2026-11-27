@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:brother_printer/brother_printer.dart';
+import 'package:another_brother_native/brother_printer.dart';
 import 'package:test/test.dart';
 
 Uint8List _buildPacket({

@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:brother_printer/brother_printer.dart';
+import 'package:another_brother_native/brother_printer.dart';
 import 'package:test/test.dart';
 
 void main() {

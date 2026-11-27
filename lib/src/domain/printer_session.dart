@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
+import '../adapters/snmp_printer_client.dart';
 import '../core/custom_paper.dart';
 import '../core/model_registry.dart';
 import '../core/status_parser.dart';
 import '../imaging/color_lut.dart';
 import '../imaging/halftone.dart';
+import '../imaging/image_file_decoder.dart';
 import '../ports/printer_logger.dart';
 import '../ports/printer_transport.dart';
 import '../protocol/command_creator.dart';
 import '../protocol/raster_compressor.dart';
+import 'device_managers.dart';
 import 'printer_spec.dart';
 
 /// Deterministic protocol state machine transitions for a [PrinterSession]
@@ -548,6 +552,26 @@ class PrinterSession {
     int height, [
     PrintSettings? settings,
   ]) async {
+    return printDecodedPages(
+      pagesRgba
+          .map(
+            (rgba) => DecodedRgbaImage(
+              rgbaPixels: rgba,
+              width: width,
+              height: height,
+            ),
+          )
+          .toList(),
+      settings,
+    );
+  }
+
+  /// Multi-page raster print pipeline supporting heterogeneous page dimensions
+  /// (`printFileList` / `printBitmapsJNI`, `0x001a71e0`).
+  Future<PrintJobResult> printDecodedPages(
+    List<DecodedRgbaImage> pages, [
+    PrintSettings? settings,
+  ]) async {
     final cfg = settings ?? PrintSettings(modelId: modelId);
     _cancelRequested = false;
     _stateHistory.clear();
@@ -557,7 +581,10 @@ class PrinterSession {
           : PrinterSessionState.disconnected,
     );
 
-    if (width <= 0 || height <= 0 || pagesRgba.isEmpty) {
+    if (pages.isEmpty ||
+        pages.any(
+          (p) => p.width <= 0 || p.height <= 0 || p.rgbaPixels.isEmpty,
+        )) {
       _transitionTo(PrinterSessionState.errorAborted);
       return PrintJobResult(
         isSuccess: false,
@@ -634,7 +661,7 @@ class PrinterSession {
       await transport.write(initBytes);
       totalSent += initBytes.length;
 
-      for (int pageIdx = 0; pageIdx < pagesRgba.length; pageIdx++) {
+      for (int pageIdx = 0; pageIdx < pages.length; pageIdx++) {
         if (_cancelRequested) {
           await cancel();
           return PrintJobResult(
@@ -646,8 +673,11 @@ class PrinterSession {
           );
         }
 
+        final page = pages[pageIdx];
+        final pageWidth = page.width;
+        final pageHeight = page.height;
         final isFirstPage = pageIdx == 0;
-        final isLastPage = pageIdx == pagesRgba.length - 1;
+        final isLastPage = pageIdx == pages.length - 1;
 
         // 3. Configure Media:
         //    - For PJ series (`PJRasterData::createStartPageCommand` at `0x001deb00` on page 0,
@@ -665,7 +695,7 @@ class PrinterSession {
           final effectiveFeedByte =
               cfg.pjFeedModeByte ?? (paper.isRoll ? 0x01 : 0x02);
           final effectivePaperLengthDots = effectiveFeedByte == 0x00
-              ? (paper.marginTopDots + height + cfg.feedMarginDots)
+              ? (paper.marginTopDots + pageHeight + cfg.feedMarginDots)
               : paper.paperLengthDots;
           if (isFirstPage) {
             mediaBuilder.add(
@@ -723,7 +753,7 @@ class PrinterSession {
               mediaWidthMm:
                   cfg.customPaperInfo?.tapeWidthMm ?? paper.escIzWidthMm,
               mediaLengthMm: paper.physicalLengthMm,
-              rasterLineCount: height,
+              rasterLineCount: pageHeight,
               pageType: isFirstPage ? 0 : 1,
               qualityPriority: !cfg.twoColorRedBlack,
             ),
@@ -768,9 +798,9 @@ class PrinterSession {
         // 4. Halftone & Stream Raster Lines
         _transitionTo(PrinterSessionState.streamingRaster);
         final pageBytes = buildRasterLinesPayload(
-          pagesRgba[pageIdx],
-          width,
-          height,
+          page.rgbaPixels,
+          pageWidth,
+          pageHeight,
           cfg,
         );
         await transport.write(pageBytes);
@@ -1056,4 +1086,285 @@ class PrinterSession {
       await transport.write(CommandCreator.initCommand);
     }
   }
+
+  // ===========================================================================
+  // File Printing & Full Legacy SDK Convenience Facade (`com.brother.ptouch.sdk.Printer`)
+  // ===========================================================================
+
+  /// Prints a single file from disk (`printFile` in `com.brother.ptouch.sdk.Printer`):
+  /// - `.prn` / `.bin`: streamed directly via [sendPrn].
+  /// - `.pd3` / `.blf`: transferred via [transfer].
+  /// - Image files (`.bmp`, `.png`, `.pbm`, `.pgm`, `.ppm`, or custom [imageDecoder]):
+  ///   decoded into RGBA pixels and printed via [printImage].
+  Future<PrintJobResult> printFile(
+    String filePath, {
+    PrintSettings? settings,
+    ImageFileDecoder? imageDecoder,
+  }) async {
+    return printFileList(
+      <String>[filePath],
+      settings: settings,
+      imageDecoder: imageDecoder,
+    );
+  }
+
+  /// Prints a list of files in a single multi-page session (`printFileList` in
+  /// `com.brother.ptouch.sdk.Printer`).
+  Future<PrintJobResult> printFileList(
+    List<String> filePaths, {
+    PrintSettings? settings,
+    ImageFileDecoder? imageDecoder,
+  }) async {
+    if (filePaths.isEmpty) {
+      _transitionTo(PrinterSessionState.errorAborted);
+      return PrintJobResult(
+        isSuccess: false,
+        errorCode: BrotherErrorCodes.errorBadFile,
+        status: _lastStatus,
+        bytesTransmitted: 0,
+        stateHistory: stateHistory,
+      );
+    }
+
+    // Check if all files are raw `.prn` / `.bin` streams
+    final allPrn = filePaths.every((p) {
+      final lower = p.toLowerCase();
+      return lower.endsWith('.prn') || lower.endsWith('.bin');
+    });
+
+    if (allPrn) {
+      for (final p in filePaths) {
+        if (!await File(p).exists()) {
+          _transitionTo(PrinterSessionState.errorAborted);
+          return PrintJobResult(
+            isSuccess: false,
+            errorCode: BrotherErrorCodes.errorBadFile,
+            status: _lastStatus,
+            bytesTransmitted: 0,
+            stateHistory: stateHistory,
+          );
+        }
+      }
+      Stream<List<int>> combinedPrnStream() async* {
+        for (final p in filePaths) {
+          yield* File(p).openRead();
+        }
+      }
+
+      return sendPrn(combinedPrnStream());
+    }
+
+    // Check if single `.pd3` / `.blf` package
+    if (filePaths.length == 1) {
+      final lower = filePaths.first.toLowerCase();
+      if (lower.endsWith('.pd3') || lower.endsWith('.blf')) {
+        final txRes = await transfer(filePaths.first);
+        return PrintJobResult(
+          isSuccess: txRes.isSuccess,
+          errorCode: txRes.errorCode,
+          status: _lastStatus,
+          bytesTransmitted: txRes.bytesTransferred,
+          stateHistory: stateHistory,
+        );
+      }
+    }
+
+    final decodedPages = <DecodedRgbaImage>[];
+    for (final path in filePaths) {
+      final file = File(path);
+      if (!await file.exists()) {
+        _transitionTo(PrinterSessionState.errorAborted);
+        return PrintJobResult(
+          isSuccess: false,
+          errorCode: BrotherErrorCodes.errorBadFile,
+          status: _lastStatus,
+          bytesTransmitted: 0,
+          stateHistory: stateHistory,
+        );
+      }
+      final bytes = await file.readAsBytes();
+      final decoded = imageDecoder != null
+          ? await imageDecoder(bytes, path)
+          : PureDartImageDecoder.tryDecode(bytes, filePath: path);
+      if (decoded == null) {
+        _transitionTo(PrinterSessionState.errorAborted);
+        return PrintJobResult(
+          isSuccess: false,
+          errorCode: BrotherErrorCodes.errorBadFile,
+          status: _lastStatus,
+          bytesTransmitted: 0,
+          stateHistory: stateHistory,
+        );
+      }
+      decodedPages.add(decoded);
+    }
+
+    return printDecodedPages(decodedPages, settings);
+  }
+
+  /// Sends a raw binary file directly to the printer (`sendBinaryFile`).
+  Future<PrintJobResult> sendBinaryFile(String filePath) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      return PrintJobResult(
+        isSuccess: false,
+        errorCode: BrotherErrorCodes.errorBadFile,
+        status: _lastStatus,
+        bytesTransmitted: 0,
+        stateHistory: stateHistory,
+      );
+    }
+    return sendPrn(file.openRead());
+  }
+
+  /// Sends raw binary bytes directly to the printer (`sendBinary`).
+  Future<PrintJobResult> sendBinary(Uint8List data) =>
+      sendPrn(Stream<List<int>>.value(data));
+
+  /// Transfers a `.pd3` or `.blf` template/package file to the printer (`transfer`).
+  Future<FileTransferResult> transfer(
+    String filePath, {
+    bool isPtE500 = false,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      return const FileTransferResult(
+        isSuccess: false,
+        errorCode: BrotherErrorCodes.errorFileEmpty,
+      );
+    }
+    final bytes = await file.readAsBytes();
+    return TemplateManager(transport).transfer(
+      bytes,
+      fileName: filePath,
+      isPtE500: isPtE500 || modelId == 58,
+    );
+  }
+
+  /// Updates printer firmware from a `.pd3` or `.blf` file path (`updateFirm`).
+  Future<FileTransferResult> updateFirm(
+    String filePath, {
+    bool changeTransferMode = false,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      return const FileTransferResult(
+        isSuccess: false,
+        errorCode: BrotherErrorCodes.errorFileEmpty,
+      );
+    }
+    final bytes = await file.readAsBytes();
+    return FirmwareAndDeviceManager(transport).updateFirm(
+      bytes,
+      fileName: filePath,
+      changeTransferMode: changeTransferMode,
+    );
+  }
+
+  /// Queries the printer's installed firmware version (`getFirmVersion`).
+  Future<String> getFirmVersion({
+    FirmVerFactoryCommandType commandType = FirmVerFactoryCommandType.dc1Raster,
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      FirmwareAndDeviceManager(transport).getFirmVersion(
+        commandType: commandType,
+        timeout: timeout,
+      );
+
+  /// Queries the printer's installed media version (`getMediaVersion`).
+  Future<String> getMediaVersion({
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      FirmwareAndDeviceManager(transport).getMediaVersion(timeout: timeout);
+
+  /// Queries the printer's hardware serial number (`getSerialNumber`).
+  Future<String> getSerialNumber({
+    bool useEscpCommand = false,
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      FirmwareAndDeviceManager(transport).getSerialNumber(
+        useEscpCommand: useEscpCommand,
+        timeout: timeout,
+      );
+
+  /// Queries the printer's current boot mode (`getBootMode`).
+  Future<int> getBootMode({
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      FirmwareAndDeviceManager(transport).getBootMode(timeout: timeout);
+
+  /// Queries the printer's self-test system report (`getSystemReport`).
+  Future<String> getSystemReport({
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      FirmwareAndDeviceManager(transport).getSystemReport(timeout: timeout);
+
+  /// Queries the printer's stored template list (`getTemplateList`).
+  Future<({int errorCode, List<TemplateInfo> templates})> getTemplateList({
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      TemplateManager(transport).getTemplateList(timeout: timeout);
+
+  /// Removes stored templates by ID (`removeTemplate`).
+  Future<Uint8List> removeTemplate(List<int> keyList) =>
+      TemplateManager(transport).removeTemplates(keyList);
+
+  /// Queries NVRAM/EEPROM printer settings (`getPrinterSettings`).
+  Future<({int errorCode, Map<PrinterSettingItem, String> settings})>
+      getPrinterSettings(
+    List<PrinterSettingItem> keys, {
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      PrinterSettingManager(transport).getPrinterSettings(
+        keys,
+        isPjSeries: spec.series == PrinterSeries.pj,
+        timeout: timeout,
+      );
+
+  /// Updates NVRAM/EEPROM printer settings (`updatePrinterSettings`).
+  Future<({int errorCode, Uint8List bytesSent})> updatePrinterSettings(
+    Map<PrinterSettingItem, String> settings, {
+    bool includeWirelessHeader = false,
+    bool saveSettings = true,
+    bool applyReset = false,
+  }) =>
+      PrinterSettingManager(transport).updatePrinterSettings(
+        settings,
+        isPjSeries: spec.series == PrinterSeries.pj,
+        includeWirelessHeader: includeWirelessHeader,
+        saveSettings: saveSettings,
+        applyReset: applyReset,
+      );
+
+  /// Queries Bluetooth configuration preferences (`getBluetoothPreference`).
+  Future<({int errorCode, BluetoothPreference preference})>
+      getBluetoothPreference({
+    Duration timeout = const Duration(seconds: 5),
+  }) =>
+      PrinterSettingManager(transport).getBluetoothPreference(timeout: timeout);
+
+  /// Updates Bluetooth configuration preferences (`updateBluetoothPreference`).
+  Future<({int errorCode, Uint8List bytesSent})> updateBluetoothPreference(
+    BluetoothPreference preference, {
+    bool saveSettings = true,
+  }) =>
+      PrinterSettingManager(transport).updateBluetoothPreference(
+        preference,
+        saveSettings: saveSettings,
+      );
+
+  /// Queries a Brother network printer's SNMP MIB metadata (`getNetPrinterInfo`).
+  static Future<NetPrinterInfo> getNetPrinterInfo(
+    String ipAddress, {
+    int port = 161,
+    String community = 'public',
+    SnmpUdpExchangeDelegate? udpDelegate,
+    Duration timeout = const Duration(seconds: 3),
+  }) =>
+      SnmpPrinterClient(udpDelegate: udpDelegate).getNetPrinterInfo(
+        ipAddress,
+        port: port,
+        community: community,
+        timeout: timeout,
+      );
 }

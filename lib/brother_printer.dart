@@ -12,9 +12,10 @@ export 'src/core/custom_paper.dart';
 export 'src/core/model_registry.dart';
 export 'src/core/status_parser.dart';
 
-// Imaging, Halftoning, Dithering, Color LUTs
+// Imaging, Halftoning, Dithering, Color LUTs, File Decoding
 export 'src/imaging/color_lut.dart';
 export 'src/imaging/halftone.dart';
+export 'src/imaging/image_file_decoder.dart';
 
 // Protocol Command Creator, Raster Compressors (PackBits & Mode 9), PTT Templates
 export 'src/protocol/command_creator.dart';
@@ -26,9 +27,10 @@ export 'src/ports/printer_discovery.dart';
 export 'src/ports/printer_logger.dart';
 export 'src/ports/printer_transport.dart';
 
-// Transport Adapters (TCP dart:io, BLE, Serial/USB, In-Memory Mock)
+// Transport Adapters (TCP dart:io, BLE, Serial/USB, SNMP, In-Memory Mock)
 export 'src/adapters/mock_printer_transport.dart';
 export 'src/adapters/plugin_transport_adapters.dart';
+export 'src/adapters/snmp_printer_client.dart';
 export 'src/adapters/tcp_printer_transport.dart';
 
 // Domain Orchestrators & Hardware Capability Specifications

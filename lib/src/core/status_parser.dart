@@ -50,6 +50,18 @@ class BrotherErrorCodes {
 
   static const int errorCoverOpenDuringPrint = 31;
 
+  /// `0x17` (`23`): File/data does not support file transfer (`FileTransfer::transfer` at `0x00240300`).
+  static const int errorUnsupportedFile = 23;
+
+  /// `0x1C` (`28`): File path is empty or cannot be loaded (`FileTransfer::transfer` at `0x00240300`).
+  static const int errorFileEmpty = 28;
+
+  /// `0x1D` (`29`): Not a target model for this function (`FileTransfer::transferTemplateForPTE500` at `0x00240da0`).
+  static const int errorNotTargetModel = 29;
+
+  /// `0x1E` (`30`): Firmware update is not supported with the current connection interface (`FileTransfer::updateFirm` at `0x002408c0`).
+  static const int errorFirmUpdateUnsupported = 30;
+
   /// `0x20` (`32`): The media in the printer is different from print setting
   /// (`PrintStatusManager::checkPaper` at `0x001f0c80` & `PrintStatusManager::getErrorInfo` at `0x001ed9a0`).
   static const int errorWrongLabel = 32;
@@ -57,8 +69,19 @@ class BrotherErrorCodes {
 
   static const int errorPrinterBusy = 35;
   static const int errorCancelled = 37;
+
+  /// `0x26` (`38`): Get/Set printer settings is not supported (`PrinterSetting::getPrinterSetting` at `0x00232de0`).
+  static const int errorSettingUnsupported = 38;
+
   static const int errorInvalidParameter = 39;
   static const int errorOutOfMemory = 40;
+
+  /// `0x29` (`41`): Get template list is not supported with current interface (`FileTransfer::getTemplateList` at `0x0023d540`).
+  static const int errorTemplateListUnsupported = 41;
+
+  /// `0x2A` (`42`): The printer does not have a template (`FileTransfer::getTemplateListFromESPCommand` at `0x0023b440`).
+  static const int errorTemplateNotExist = 42;
+
   static const int errorFeatureUnsupported = 44;
   static const int errorTubeInsertion = 45;
   static const int errorTubeRibbonEmpty = 46;
@@ -101,16 +124,30 @@ class BrotherErrorCodes {
         return 'No media is in the printer.';
       case errorCoverOpenDuringPrint:
         return 'Cover opened during printing.';
+      case errorUnsupportedFile:
+        return 'File does not support file transfer.';
+      case errorFileEmpty:
+        return 'Argument file path is empty or cannot be loaded.';
+      case errorNotTargetModel:
+        return 'Not a target model for this function.';
+      case errorFirmUpdateUnsupported:
+        return 'Firmware update is not supported with the current connection interface.';
       case errorWrongLabel:
         return 'The media in the printer is different from print setting.';
       case errorPrinterBusy:
         return 'Printer is in operation.';
       case errorCancelled:
         return 'Print job or status check was cancelled.';
+      case errorSettingUnsupported:
+        return 'Get or set printer settings is not supported with the current connection interface.';
       case errorInvalidParameter:
         return 'Parameter exceeds allowed length or range.';
       case errorOutOfMemory:
         return 'Out of memory.';
+      case errorTemplateListUnsupported:
+        return 'Get template list is not supported with the current connection interface.';
+      case errorTemplateNotExist:
+        return 'The printer does not have a template.';
       case errorFeatureUnsupported:
         return 'Not enough memory in the printer or unsupported feature.';
       case errorTubeInsertion:
