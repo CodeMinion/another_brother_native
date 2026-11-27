@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:another_brother_native/brother_printer.dart';
 import 'package:brother_printer_example/main.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';

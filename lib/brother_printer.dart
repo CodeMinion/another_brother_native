@@ -27,11 +27,12 @@ export 'src/ports/printer_discovery.dart';
 export 'src/ports/printer_logger.dart';
 export 'src/ports/printer_transport.dart';
 
-// Transport Adapters (TCP dart:io, BLE, Serial/USB, SNMP, In-Memory Mock)
+// Transport Adapters (TCP dart:io, Wi-Fi + SNMP, BLE, Serial/USB, In-Memory Mock)
 export 'src/adapters/mock_printer_transport.dart';
 export 'src/adapters/plugin_transport_adapters.dart';
 export 'src/adapters/snmp_printer_client.dart';
 export 'src/adapters/tcp_printer_transport.dart';
+export 'src/adapters/wifi_printer_transport.dart';
 
 // Domain Orchestrators & Hardware Capability Specifications
 export 'src/domain/device_managers.dart';
