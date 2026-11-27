@@ -1,0 +1,23 @@
+name: brother_printer_example
+description: Linux Flutter sample app for discovering and printing to a Brother QL-1110NWB over Bluetooth.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.0.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  another_brother_native:
+    path: ../
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/custom_paper/RJ4250WB-RD4inch.bin

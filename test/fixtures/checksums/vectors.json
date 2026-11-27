@@ -1,0 +1,76 @@
+[
+  {
+    "id": "CK-01",
+    "byteVal": 0,
+    "count": 0,
+    "expectedSum": 0,
+    "expectedLe": [
+      0,
+      0
+    ]
+  },
+  {
+    "id": "CK-02",
+    "bytes": [
+      27,
+      105,
+      97,
+      1
+    ],
+    "expectedSum": 230,
+    "expectedLe": [
+      230,
+      0
+    ]
+  },
+  {
+    "id": "CK-03",
+    "byteVal": 170,
+    "count": 100,
+    "expectedSum": 17000,
+    "expectedLe": [
+      104,
+      66
+    ]
+  },
+  {
+    "id": "CK-04",
+    "byteVal": 255,
+    "count": 257,
+    "expectedSum": 65535,
+    "expectedLe": [
+      255,
+      255
+    ]
+  },
+  {
+    "id": "CK-05",
+    "byteVal": 1,
+    "count": 65536,
+    "expectedSum": 0,
+    "expectedLe": [
+      0,
+      0
+    ]
+  },
+  {
+    "id": "CK-06",
+    "byteVal": 1,
+    "count": 70000,
+    "expectedSum": 4464,
+    "expectedLe": [
+      112,
+      17
+    ]
+  },
+  {
+    "id": "CK-07",
+    "byteVal": 255,
+    "count": 100000,
+    "expectedSum": 6496,
+    "expectedLe": [
+      96,
+      25
+    ]
+  }
+]
