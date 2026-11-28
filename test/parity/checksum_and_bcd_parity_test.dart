@@ -80,7 +80,7 @@ void main() {
       }
     });
 
-    test('Synthesizes custom paper command & validates label truncation', () {
+    test('Synthesizes authentic 156-byte custom paper command & validates label truncation', () {
       const info = CustomPaperInfo(
         labelName: 'VERY_LONG_CUSTOM_LABEL_NAME_EXCEEDING_31_CHARS',
         tapeWidthMm: 62,
@@ -88,12 +88,124 @@ void main() {
         lengthDots: 1200,
       );
       expect(info.sanitizedLabelName.length, equals(31));
-      final res = CustomPaperCommandBuilder.create(info);
+      final res = CustomPaperCommandBuilder.create(info, modelId: 60); // RJ-4250WB
       expect(res.isSuccess, isTrue);
-      expect(res.commandBytes.sublist(0, 4), equals([0x1B, 0x69, 0x55, 0x64]));
-      expect(res.commandBytes[6], equals(0x62)); // BCD for 62mm
-      expect(res.commandBytes.sublist(7, 9), equals([0x02, 0xD0])); // 720 BE
-      expect(res.commandBytes.sublist(9, 11), equals([0x04, 0xB0])); // 1200 BE
+      expect(res.commandBytes.length, equals(156));
+      // Prefix: ESC i a 0x01
+      expect(res.commandBytes.sublist(0, 4), equals([0x1B, 0x69, 0x61, 0x01]));
+      // Header: ESC i U O 0x10 [series=0x37] [model=0x44] 0x00 [len=132 LE]
+      expect(
+        res.commandBytes.sublist(4, 16),
+        equals([0x1B, 0x69, 0x55, 0x4F, 0x10, 0x37, 0x44, 0x00, 0x84, 0x00, 0x00, 0x00]),
+      );
+      // Body header: ESC i U w 0x01
+      expect(res.commandBytes.sublist(20, 25), equals([0x1B, 0x69, 0x55, 0x77, 0x01]));
+      // Suffix: ESC i a 0xFF
+      expect(res.commandBytes.sublist(152, 156), equals([0x1B, 0x69, 0x61, 0xFF]));
+
+      final parsed = CustomPaperBinParser.tryParse(res.commandBytes, dpi: 203);
+      expect(parsed, isNotNull);
+      expect(parsed!.seriesCode, equals(0x37));
+      expect(parsed.modelCode, equals(0x44));
+      expect(parsed.tapeWidthMm, equals(62));
+      expect(parsed.widthDots, equals(720));
+      expect(parsed.lengthDots, equals(1200));
+      expect(parsed.rightPinOffsetDots, equals((832 - 720) ~/ 2)); // 56 dots
+      expect(parsed.isContinuousRoll, isFalse);
+    });
+
+    test('Synthesizes custom roll/die-cut/mark-roll via legacy factory API & matches PrinterSession wire stream', () async {
+      // Legacy example:
+      // CustomPaperInfo.newCustomRollPaper(Model.RJ_4250WB (60), Unit.Mm, 102.0, 0.0, 0.0, 0.0)
+      final rollInfo = CustomPaperInfo.newCustomRollPaper(
+        60, // RJ-4250WB
+        Unit.Mm,
+        102.0,
+        0.0,
+        0.0,
+        0.0,
+      );
+      final rollCmd = CustomPaperCommandBuilder.create(rollInfo);
+      expect(rollCmd.isSuccess, isTrue);
+      expect(rollCmd.commandBytes.length, equals(156));
+
+      final rollParsed = CustomPaperBinParser.tryParse(rollCmd.commandBytes, dpi: 203);
+      expect(rollParsed, isNotNull);
+      expect(rollParsed!.seriesCode, equals(0x37));
+      expect(rollParsed.modelCode, equals(0x44));
+      expect(rollParsed.tapeWidthMm, equals(102));
+      expect(rollParsed.tapeLengthMm, equals(0));
+      expect(rollParsed.widthDots, equals(815)); // convertToDotFromMm(102.0, 203)
+      expect(rollParsed.rightPinOffsetDots, equals(8)); // (832 - 815) ~/ 2
+      expect(rollParsed.feedMarginDots, equals(24)); // default 3.0mm @ 203dpi
+      expect(rollParsed.metricDisplayName, equals('102mm'));
+      expect(rollParsed.inchDisplayName, equals('4.02"'));
+      expect(rollParsed.isContinuousRoll, isTrue);
+
+      // Die-cut paper in inches on TD-4550DNWB (modelId 65, 300 DPI, 1280 pins)
+      final dieCutInfo = CustomPaperInfo.newCustomDieCutPaper(
+        'TD_4550DNWB',
+        Unit.Inch,
+        4.0,
+        6.0,
+        0.05,
+        0.05,
+        0.1,
+        0.1,
+        0.12,
+      );
+      final dieCutCmd = CustomPaperCommandBuilder.create(dieCutInfo);
+      expect(dieCutCmd.isSuccess, isTrue);
+      expect(dieCutCmd.commandBytes.length, equals(156));
+      final dieCutParsed = CustomPaperBinParser.tryParse(dieCutCmd.commandBytes, dpi: 300);
+      expect(dieCutParsed, isNotNull);
+      expect(dieCutParsed!.seriesCode, equals(0x35));
+      expect(dieCutParsed.modelCode, equals(0x42));
+      expect(dieCutParsed.tapeWidthMm, equals(102));
+      expect(dieCutParsed.tapeLengthMm, equals(152));
+      expect(dieCutParsed.widthDots, equals(1200 - 30)); // 1170
+      expect(dieCutParsed.lengthDots, equals(1800 - 60)); // 1740
+      expect(dieCutParsed.isContinuousRoll, isFalse);
+
+      // Verify PrinterSession treats customPaperInfo identically to customPaperCommandBytes
+      final rgba = Uint8List.fromList(List<int>.filled(16 * 8 * 4, 0));
+      for (int i = 0; i < rgba.length; i += 4) {
+        rgba[i + 3] = 255; // opaque black pixels
+      }
+
+      final transportInfo = MockPrinterTransport();
+      final sessionInfo = PrinterSession(transport: transportInfo, modelId: 60);
+      final resInfo = await sessionInfo.printImage(
+        rgba,
+        16,
+        8,
+        PrintSettings(
+          modelId: 60,
+          customPaperInfo: rollInfo,
+          verifyStatusBeforePrint: false,
+        ),
+      );
+      expect(resInfo.isSuccess, isTrue);
+
+      final transportBytes = MockPrinterTransport();
+      final sessionBytes = PrinterSession(transport: transportBytes, modelId: 60);
+      final resBytes = await sessionBytes.printImage(
+        rgba,
+        16,
+        8,
+        PrintSettings(
+          modelId: 60,
+          customPaperCommandBytes: rollCmd.commandBytes,
+          verifyStatusBeforePrint: false,
+        ),
+      );
+      expect(resBytes.isSuccess, isTrue);
+
+      final sentInfo = transportInfo.sentBuffer.toBytes();
+      final sentBytes = transportBytes.sentBuffer.toBytes();
+      expect(sentInfo, equals(sentBytes));
+      // Verify 350 zero-byte preamble followed immediately by the 156-byte custom paper definition
+      expect(sentInfo.sublist(350, 350 + 156), equals(rollCmd.commandBytes));
     });
 
     test('Parses RJ4250WB-RD4inch.bin with 100% BasePrinter::getCustomPaperinfo parity', () async {

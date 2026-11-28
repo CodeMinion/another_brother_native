@@ -162,13 +162,31 @@ class PrinterSession {
   ///Hardware capability specifications for this session's [modelId].
   PrinterSpec get spec => PrinterSpec.forModel(modelId);
 
+  static Uint8List? _resolveCustomPaperBytes(PrintSettings cfg) {
+    if (cfg.customPaperCommandBytes != null &&
+        cfg.customPaperCommandBytes!.isNotEmpty) {
+      return cfg.customPaperCommandBytes;
+    }
+    if (cfg.customPaperInfo != null) {
+      final cpResult = CustomPaperCommandBuilder.create(
+        cfg.customPaperInfo!,
+        modelId: cfg.modelId,
+      );
+      if (cpResult.isSuccess && cpResult.commandBytes.isNotEmpty) {
+        return cpResult.commandBytes;
+      }
+    }
+    return null;
+  }
+
   static PaperProfile _resolvePaperProfile(
     PrintSettings cfg,
     PrinterSpec printerSpec,
   ) {
-    if (cfg.customPaperCommandBytes != null) {
+    final customBytes = _resolveCustomPaperBytes(cfg);
+    if (customBytes != null) {
       final binDef = CustomPaperBinParser.tryParse(
-        cfg.customPaperCommandBytes!,
+        customBytes,
         dpi: printerSpec.resolutionX,
       );
       if (binDef != null) {
@@ -625,6 +643,31 @@ class PrinterSession {
 
       final modelInfo = ModelRegistry.byId(cfg.modelId);
       final printerSpec = PrinterSpec.forModel(cfg.modelId);
+      Uint8List? effectiveCustomPaperBytes = cfg.customPaperCommandBytes;
+      if ((effectiveCustomPaperBytes == null ||
+              effectiveCustomPaperBytes.isEmpty) &&
+          cfg.customPaperInfo != null) {
+        final cpResult = CustomPaperCommandBuilder.create(
+          cfg.customPaperInfo!,
+          modelId: cfg.modelId,
+        );
+        if (!cpResult.isSuccess) {
+          _transitionTo(PrinterSessionState.errorAborted);
+          return PrintJobResult(
+            isSuccess: false,
+            errorCode: cpResult.errorCode,
+            errorMessage: cpResult.parameterErrors.isNotEmpty
+                ? cpResult.parameterErrors.join('; ')
+                : null,
+            status: _lastStatus,
+            bytesTransmitted: totalSent,
+            stateHistory: stateHistory,
+          );
+        }
+        effectiveCustomPaperBytes = cpResult.commandBytes;
+      }
+      final hasCustomPaper = effectiveCustomPaperBytes != null &&
+          effectiveCustomPaperBytes.isNotEmpty;
       final paper = _resolvePaperProfile(cfg, printerSpec);
       final isPjSeries = modelInfo.series == PrinterSeries.pj;
 
@@ -643,9 +686,8 @@ class PrinterSession {
           ),
         );
       }
-      if (cfg.customPaperCommandBytes != null &&
-          cfg.customPaperCommandBytes!.isNotEmpty) {
-        initBuilder.add(cfg.customPaperCommandBytes!);
+      if (hasCustomPaper) {
+        initBuilder.add(effectiveCustomPaperBytes);
       }
       initBuilder
         ..add(
@@ -725,22 +767,6 @@ class PrinterSession {
           }
         } else {
           if (isFirstPage) {
-            if (cfg.customPaperCommandBytes == null &&
-                cfg.customPaperInfo != null) {
-              final cpResult =
-                  CustomPaperCommandBuilder.create(cfg.customPaperInfo!);
-              if (!cpResult.isSuccess) {
-                _transitionTo(PrinterSessionState.errorAborted);
-                return PrintJobResult(
-                  isSuccess: false,
-                  errorCode: cpResult.errorCode,
-                  status: _lastStatus,
-                  bytesTransmitted: totalSent,
-                  stateHistory: stateHistory,
-                );
-              }
-              mediaBuilder.add(cpResult.commandBytes);
-            }
             if (printerSpec.changeStatusModeSupported) {
               mediaBuilder.add(
                 CommandCreator.createChangeStatusModeCommand(notify: true),
@@ -750,8 +776,7 @@ class PrinterSession {
           mediaBuilder.add(
             CommandCreator.createPrintInfoCommand(
               mediaType: paper.mediaTypeByte,
-              mediaWidthMm:
-                  cfg.customPaperInfo?.tapeWidthMm ?? paper.escIzWidthMm,
+              mediaWidthMm: paper.escIzWidthMm,
               mediaLengthMm: paper.physicalLengthMm,
               rasterLineCount: pageHeight,
               pageType: isFirstPage ? 0 : 1,
@@ -779,7 +804,7 @@ class PrinterSession {
               CommandCreator.createCutIntervalCommand(cfg.cutPageInterval),
             );
           }
-          final effectiveFeedMarginDots = cfg.customPaperCommandBytes != null
+          final effectiveFeedMarginDots = hasCustomPaper
               ? (paper.isDieCut ? 0 : paper.feedMarginDots)
               : cfg.feedMarginDots;
           mediaBuilder
