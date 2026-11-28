@@ -71,17 +71,49 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
       return;
     }
 
-    // 2. If not yet resolved in BlueZ D-Bus tree, connect each candidate MAC address
-    //    and wait for BlueZ to populate the GATT characteristic nodes.
-    for (final mac in candidateMacs) {
-      await Process.run('bluetoothctl', <String>['connect', mac]);
-      final deadline = DateTime.now().add(const Duration(seconds: 6));
-      while (DateTime.now().isBefore(deadline)) {
-        await _discoverBrotherGattPaths();
+    // 2. If not yet resolved in BlueZ D-Bus tree, refresh candidate MACs from BlueZ
+    //    (including a short LE scan if needed, because dual-mode printers like RJ-4250WB
+    //    rotate their BLE RPA or cache a BR/EDR-only public MAC that fails with
+    //    `br-connection-profile-unavailable`) and connect each candidate.
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass == 1) {
+        // Trigger a quick 3s LE scan to discover the printer's current BLE RPA
+        // and remove any stale BR/EDR-only public MAC record that failed to resolve GATT.
+        try {
+          await Process.run(
+            'bluetoothctl',
+            const <String>['--timeout', '3', 'scan', 'le'],
+          );
+        } catch (_) {}
+      }
+
+      final activeCandidates = await _collectCandidateMacs();
+      for (final mac in activeCandidates) {
+        final connectRes =
+            await Process.run('bluetoothctl', <String>['connect', mac]);
+        final connectOut =
+            '${connectRes.stdout}\n${connectRes.stderr}'.toLowerCase();
+
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (DateTime.now().isBefore(deadline)) {
+          await _discoverBrotherGattPaths();
+          if (_readCharPath != null && _writeCharPath != null) {
+            break;
+          }
+          // If BlueZ immediately rejected this MAC as a BR/EDR profile connection,
+          // don't wait the full 5 seconds on it—remove the stale dual-mode cache entry
+          // so the next LE scan pass discovers a clean LE device record.
+          if (connectOut.contains('br-connection-profile-unavailable')) {
+            try {
+              await Process.run('bluetoothctl', <String>['remove', mac]);
+            } catch (_) {}
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
         if (_readCharPath != null && _writeCharPath != null) {
           break;
         }
-        await Future<void>.delayed(const Duration(milliseconds: 250));
       }
       if (_readCharPath != null && _writeCharPath != null) {
         break;
@@ -98,6 +130,58 @@ class LinuxBleGattDeviceDelegate extends BleGattDeviceDelegate {
     }
 
     _isConnected = true;
+  }
+
+  /// Collects all candidate MAC addresses matching [localName] or advertising
+  /// Brother's BLE service UUID (`a76eb9e0-f3ac-4990-84cf-3a94d2426b2b`), ordered
+  /// so pure BLE random RPAs are tried before dual-mode BR/EDR public MACs.
+  Future<List<String>> _collectCandidateMacs() async {
+    final scored = <String, int>{};
+    for (int i = 0; i < candidateMacs.length; i++) {
+      scored[candidateMacs[i].toUpperCase()] = 10 - i;
+    }
+
+    try {
+      final res = await Process.run('bluetoothctl', const <String>['devices']);
+      if (res.exitCode == 0) {
+        final lines = const LineSplitter().convert(res.stdout.toString());
+        final regex = RegExp(r'^Device\s+([0-9A-Fa-f:]{17})\s+(.+)$');
+        final targetName = localName?.trim().toLowerCase();
+
+        for (final line in lines) {
+          final match = regex.firstMatch(line.trim());
+          if (match == null) continue;
+          final mac = match.group(1)!.toUpperCase();
+          final name = match.group(2)!.trim();
+          final nameMatches = targetName != null &&
+              targetName.isNotEmpty &&
+              name.toLowerCase() == targetName;
+          if (!nameMatches && !scored.containsKey(mac)) continue;
+
+          int score = scored[mac] ?? 5;
+          final infoRes =
+              await Process.run('bluetoothctl', <String>['info', mac]);
+          if (infoRes.exitCode == 0) {
+            final info = infoRes.stdout.toString().toLowerCase();
+            if (info.contains(BleGattDeviceDelegate.brotherServiceUuid)) {
+              score += 20;
+            }
+            if (info.contains('(random)') &&
+                !info.contains('00001101-0000-1000-8000-00805f9b34fb')) {
+              score += 15;
+            }
+            if (info.contains('00001101-0000-1000-8000-00805f9b34fb')) {
+              score -= 10;
+            }
+          }
+          scored[mac] = score;
+        }
+      }
+    } catch (_) {}
+
+    final sorted = scored.keys.toList()
+      ..sort((a, b) => scored[b]!.compareTo(scored[a]!));
+    return sorted;
   }
 
   /// Starts a background `bluetoothctl` agent (`DisplayYesNo`) that automatically

@@ -118,22 +118,34 @@ class LinuxBleDiscoveryService implements PrinterDiscoveryService {
     }
   }
 
-  /// Scores a BlueZ device entry so paired/connected devices with resolved GATT services
-  /// take precedence over temporary unbonded BLE Resolvable Private Addresses (RPAs).
+  /// Scores a BlueZ device entry so active BLE GATT endpoints (especially random
+  /// BLE RPAs advertising Brother's GATT service without Classic Serial Port `0x1101`)
+  /// take precedence over stale dual-mode BR/EDR public MAC cache entries.
   static Future<int> _scoreBleDevice(String mac) async {
     int score = 0;
     try {
       final infoRes = await Process.run('bluetoothctl', <String>['info', mac]);
       if (infoRes.exitCode == 0) {
         final out = infoRes.stdout.toString();
-        if (out.contains('Connected: yes')) score += 4;
-        if (out.contains('Paired: yes')) score += 2;
-        if (out.contains('ServicesResolved: yes')) score += 2;
-        if (out.toLowerCase().contains(
-              BleGattDeviceDelegate.brotherServiceUuid,
-            )) {
-          score += 8;
+        final lower = out.toLowerCase();
+        if (out.contains('Connected: yes')) score += 6;
+        if (out.contains('ServicesResolved: yes')) score += 4;
+        if (lower.contains(BleGattDeviceDelegate.brotherServiceUuid)) {
+          score += 10;
         }
+        // On dual-mode printers (e.g. RJ-4250WB), BlueZ often binds the public MAC
+        // to Classic BR/EDR (`00001101-...` Serial Port) once paired over Classic,
+        // causing `bluetoothctl connect <public_mac>` to fail with
+        // `br-connection-profile-unavailable`, while the pure BLE endpoint uses
+        // a `(random)` RPA without Classic SPP.
+        final isRandomBle = lower.contains('(random)');
+        final hasClassicSpp = lower.contains('00001101-0000-1000-8000-00805f9b34fb');
+        if (isRandomBle && !hasClassicSpp) {
+          score += 8;
+        } else if (hasClassicSpp) {
+          score -= 4;
+        }
+        if (out.contains('Paired: yes')) score += 1;
       }
     } catch (_) {}
     return score;
