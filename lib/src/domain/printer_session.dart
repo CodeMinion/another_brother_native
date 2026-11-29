@@ -677,19 +677,23 @@ class PrinterSession {
       //    - For PJ series (`commandType == 1`): ESC i a 0x00 + ESC @ [+ ESC ^ @ if Mode 9]
       //      (the 700 zero bytes on PJ non-Mode 9 are emitted inside `PJRasterData::makeRasterDataTiff`
       //      after the page control commands).
+      //    Note: All job bytes (init + pages + finalize) are batched into `jobBuffer` before calling
+      //    `transport.write()` once so MTU-chunked transports (like BLE GATT Write-With-Response)
+      //    pack the stream into minimal maximum-sized MTU packets instead of incurring separate BLE
+      //    round-trips for init, media config, raster, and 1-byte page finalize (`0x1A`).
       _transitionTo(PrinterSessionState.initializing);
-      final initBuilder = BytesBuilder(copy: false);
+      final jobBuffer = BytesBuilder(copy: false);
       if (!isPjSeries) {
-        initBuilder.add(
+        jobBuffer.add(
           CommandCreator.createInvalidatePreamble(
             length: printerSpec.initZeroBytes,
           ),
         );
       }
       if (hasCustomPaper) {
-        initBuilder.add(effectiveCustomPaperBytes);
+        jobBuffer.add(effectiveCustomPaperBytes);
       }
-      initBuilder
+      jobBuffer
         ..add(
           isPjSeries
               ? CommandCreator.setRasterModePJCommand
@@ -697,11 +701,8 @@ class PrinterSession {
         )
         ..add(CommandCreator.initCommand);
       if (cfg.useMode9 && printerSpec.mode9Supported) {
-        initBuilder.add(CommandCreator.initMode9Command);
+        jobBuffer.add(CommandCreator.initMode9Command);
       }
-      final initBytes = initBuilder.takeBytes();
-      await transport.write(initBytes);
-      totalSent += initBytes.length;
 
       for (int pageIdx = 0; pageIdx < pages.length; pageIdx++) {
         if (_cancelRequested) {
@@ -730,7 +731,6 @@ class PrinterSession {
         //      `RasterData::setControlCodeBeforePageCommand` at `0x001fbea0`):
         //      ESC i ! 0x00 -> ESC i z -> [ESC i K] -> ESC i M -> [ESC i A] -> ESC i d -> M
         _transitionTo(PrinterSessionState.configuringMedia);
-        final mediaBuilder = BytesBuilder(copy: false);
         if (isPjSeries) {
           final isPj700Or800 = modelInfo.name.contains('7') ||
               modelInfo.name.contains('8');
@@ -740,7 +740,7 @@ class PrinterSession {
               ? (paper.marginTopDots + pageHeight + cfg.feedMarginDots)
               : paper.paperLengthDots;
           if (isFirstPage) {
-            mediaBuilder.add(
+            jobBuffer.add(
               CommandCreator.createPjStartPageCommand(
                 enumId: paper.enumId,
                 resolutionDpi: printerSpec.resolutionX,
@@ -759,7 +759,7 @@ class PrinterSession {
               ),
             );
           } else {
-            mediaBuilder.add(
+            jobBuffer.add(
               CommandCreator.createPjPaperLengthCommand(
                 effectivePaperLengthDots,
               ),
@@ -768,12 +768,12 @@ class PrinterSession {
         } else {
           if (isFirstPage) {
             if (printerSpec.changeStatusModeSupported) {
-              mediaBuilder.add(
+              jobBuffer.add(
                 CommandCreator.createChangeStatusModeCommand(notify: true),
               );
             }
           }
-          mediaBuilder.add(
+          jobBuffer.add(
             CommandCreator.createPrintInfoCommand(
               mediaType: paper.mediaTypeByte,
               mediaWidthMm: paper.escIzWidthMm,
@@ -784,7 +784,7 @@ class PrinterSession {
             ),
           );
           if (printerSpec.advancedCutSupported) {
-            mediaBuilder.add(
+            jobBuffer.add(
               CommandCreator.createAdvancedCutCommand(
                 twoColor: cfg.twoColorRedBlack,
                 halfCut: cfg.halfCut,
@@ -794,20 +794,20 @@ class PrinterSession {
               ),
             );
           }
-          mediaBuilder.add(
+          jobBuffer.add(
             CommandCreator.createAutoCutCommand(
               autoCut: cfg.autoCut && printerSpec.autoCutSupported,
             ),
           );
           if (cfg.autoCut && printerSpec.autoCutSupported) {
-            mediaBuilder.add(
+            jobBuffer.add(
               CommandCreator.createCutIntervalCommand(cfg.cutPageInterval),
             );
           }
           final effectiveFeedMarginDots = hasCustomPaper
               ? (paper.isDieCut ? 0 : paper.feedMarginDots)
               : cfg.feedMarginDots;
-          mediaBuilder
+          jobBuffer
             ..add(CommandCreator.createMarginFeedCommand(effectiveFeedMarginDots))
             ..add(
               CommandCreator.createCompressionModeCommand(
@@ -816,9 +816,6 @@ class PrinterSession {
               ),
             );
         }
-        final mediaBytes = mediaBuilder.takeBytes();
-        await transport.write(mediaBytes);
-        totalSent += mediaBytes.length;
 
         // 4. Halftone & Stream Raster Lines
         _transitionTo(PrinterSessionState.streamingRaster);
@@ -828,8 +825,7 @@ class PrinterSession {
           pageHeight,
           cfg,
         );
-        await transport.write(pageBytes);
-        totalSent += pageBytes.length;
+        jobBuffer.add(pageBytes);
 
         // 5. Finalize Page:
         //    - For PJ non-Mode 9: `ESC ~ \f` (`[0x1B, 0x7E, 0x0C]`) is already at the end of `pageBytes`.
@@ -838,22 +834,23 @@ class PrinterSession {
         _transitionTo(PrinterSessionState.finalizingPage);
         if (isPjSeries) {
           if (cfg.useMode9 && printerSpec.mode9Supported) {
-            await transport.write(CommandCreator.mode9FormFeedCommand);
-            totalSent += CommandCreator.mode9FormFeedCommand.length;
+            jobBuffer.add(CommandCreator.mode9FormFeedCommand);
           }
           if (isLastPage) {
             // `RasterPrint::print` (`0x00205a10` lines 212-239) restores default mode `ESC i a 0xFF`
-            await transport.write(CommandCreator.setDefaultModeCommand);
-            totalSent += CommandCreator.setDefaultModeCommand.length;
+            jobBuffer.add(CommandCreator.setDefaultModeCommand);
           }
         } else {
           final pageEndCmd = isLastPage
               ? CommandCreator.finalPrintCommand
               : CommandCreator.formFeedCommand;
-          await transport.write(pageEndCmd);
-          totalSent += pageEndCmd.length;
+          jobBuffer.add(pageEndCmd);
         }
       }
+
+      final fullJobBytes = jobBuffer.takeBytes();
+      await transport.write(fullJobBytes);
+      totalSent += fullJobBytes.length;
 
       // 6. Optional Post-Print Status Poll (`BasePrinter::checkPrintStatus` at `0x001b6c40`)
       if (cfg.pollCompletionAfterPrint) {
