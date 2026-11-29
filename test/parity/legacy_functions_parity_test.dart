@@ -381,6 +381,80 @@ void main() {
         equals([0x1B, 0x7E, 0x53, 0x1B, 0x69, 0x61, 0xFF]),
       );
     });
+
+    test('getBluetoothPreference and updateBluetoothPreference implement Bluetooth_21 (0x55 0x0D) SSP, AuthMode, and PowerSaveMode', () async {
+      final mock = MockPrinterTransport(
+        onWrite: (written, transport) {
+          // 1. SSP read: 1B 69 61 01 55 0D 8A -> 1B [0x30] ('0' = BtSsp.enable / BtAuthMode.noAuth)
+          if (written.length == 7 &&
+              written[4] == 0x55 &&
+              written[5] == 0x0D &&
+              written[6] == 0x8A) {
+            transport.simulateIncoming(Uint8List.fromList([0x30]));
+          }
+          // 2. PowerSaveMode read: 1B 69 61 01 55 0D 88 -> 1B [0x04] (BtPowerSaveMode.preStandardMode)
+          if (written.length == 7 &&
+              written[4] == 0x55 &&
+              written[5] == 0x0D &&
+              written[6] == 0x88) {
+            transport.simulateIncoming(Uint8List.fromList([0x04]));
+          }
+          // 3. MW-145BT firmware check: 1B 69 58 53 31 01 00 -> 32B containing "1.00"
+          if (written.length == 7 &&
+              written[2] == 0x58 &&
+              written[3] == 0x53 &&
+              written[4] == 0x31) {
+            final firmBytes = Uint8List(32);
+            final ver = ascii.encode('Ver 1.00');
+            firmBytes.setRange(0, ver.length, ver);
+            transport.simulateIncoming(firmBytes);
+          }
+        },
+      );
+
+      // MW-145BT (modelId: 1)
+      final mwSession = PrinterSession(transport: mock, modelId: 1);
+
+      final getRes = await mwSession.getBluetoothPreference();
+      expect(getRes.errorCode, equals(BrotherErrorCodes.errorNone));
+      expect(getRes.preference.enableSsp, equals(BtSsp.enable));
+      expect(getRes.preference.authMode, equals(BtAuthMode.noAuth));
+      expect(
+        getRes.preference.powerSaveMode,
+        equals(BtPowerSaveMode.preStandardMode),
+      );
+      expect(
+        getRes.preference.powerSaveMode!.toStandardMode(),
+        equals(BtPowerSaveMode.standardMode),
+      );
+
+      // Update with queryCurrentBeforeUpdate = true on MW-145BT (firmware 1.00):
+      // Current is SSP=enable (0x30) & powerSaveMode=preStandardMode (4).
+      // Desired is SSP=disable (0x31) & powerSaveMode=ecoMode (2 -> shifted to 2+3=5 because current > 2).
+      // Because MW-145BT has firmware 1.00, it must also emit 55 0D 09 33 (AUTH_ON_ENC_ON).
+      mock.reset();
+      final updateRes = await mwSession.updateBluetoothPreference(
+        const BluetoothPreference(
+          enableSsp: BtSsp.disable,
+          powerSaveMode: BtPowerSaveMode.ecoMode,
+        ),
+        queryCurrentBeforeUpdate: true,
+      );
+      expect(updateRes.errorCode, equals(BrotherErrorCodes.errorNone));
+      expect(
+        updateRes.bytesSent,
+        equals(
+          Uint8List.fromList([
+            0x1B, 0x69, 0x61, 0x01, // ESC i a 0x01
+            0x55, 0x0D, 0x0A, 0x31, // SSP = DISABLE ('1')
+            0x55, 0x0D, 0x09, 0x33, // AuthMode = AUTH_ON_ENC_ON ('3') for MW-145BT 1.00
+            0x55, 0x0D, 0x08, 0x05, // PowerSaveMode = ECO_MODE shifted +3 -> PRE_ECO_MODE (5)
+            0x55, 0x0D, 0x03, // Commit Bluetooth_21 settings
+            0x1B, 0x69, 0x61, 0xFF, // ESC i a 0xFF
+          ]),
+        ),
+      );
+    });
   });
 
   group('Phase 4 & 5: File-Based Printing (printFile / printFileList) & SNMP getNetPrinterInfo', () {

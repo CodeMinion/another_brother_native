@@ -801,35 +801,121 @@ enum PrinterSettingItem {
   const PrinterSettingItem(this.id, [this.mibSubOid]);
 }
 
-/// Bluetooth power-saving mode (`BluetoothPreference$PowerSaveMode`).
+/// Bluetooth power-saving mode (`BluetoothPreference$PowerSaveMode` in `BluetoothPreference.java`).
 enum BtPowerSaveMode {
   connectionMode(0),
   standardMode(1),
   ecoMode(2),
-  legacyMode(3);
+  preConnectionMode(3),
+  preStandardMode(4),
+  preEcoMode(5),
+  noChange(255);
+
+  /// Alias for [preConnectionMode] (legacy power-save mode value `3`).
+  static const BtPowerSaveMode legacyMode = preConnectionMode;
 
   final int code;
   const BtPowerSaveMode(this.code);
+
+  /// Maps a raw command byte (`0..5`, `255`) from the printer to [BtPowerSaveMode]
+  /// (`BluetoothPreference$PowerSaveMode.getPowerSaveMode`).
+  static BtPowerSaveMode fromCommand(int command) {
+    for (final mode in values) {
+      if (mode.code == command) return mode;
+    }
+    return BtPowerSaveMode.noChange;
+  }
+
+  /// Normalizes pre-modes (`3..5`) to standard modes (`0..2`)
+  /// (`Bluetooth_21.convertNewPowerSaveModeCommand`).
+  BtPowerSaveMode toStandardMode() {
+    switch (this) {
+      case BtPowerSaveMode.preConnectionMode:
+        return BtPowerSaveMode.connectionMode;
+      case BtPowerSaveMode.preStandardMode:
+        return BtPowerSaveMode.standardMode;
+      case BtPowerSaveMode.preEcoMode:
+        return BtPowerSaveMode.ecoMode;
+      default:
+        return this;
+    }
+  }
 }
 
-/// Bluetooth SSP / PIN authentication mode (`BluetoothPreference$AuthMode`).
+/// Bluetooth Simple Secure Pairing (SSP) setting (`BluetoothPreference$SSP` in `BluetoothPreference.java`).
+enum BtSsp {
+  enable(0x30), // '0' (48)
+  disable(0x31), // '1' (49)
+  noChange(0xFF); // 255
+
+  final int code;
+  const BtSsp(this.code);
+
+  /// Maps a raw command byte (`0x30`, `0x31`, `0xFF`) from the printer to [BtSsp]
+  /// (`BluetoothPreference$SSP.getSsp`).
+  static BtSsp fromCommand(int command) {
+    for (final ssp in values) {
+      if (ssp.code == command) return ssp;
+    }
+    return BtSsp.noChange;
+  }
+}
+
+/// Bluetooth SSP / PIN authentication mode (`BluetoothPreference$AuthMode` in `BluetoothPreference.java`).
 enum BtAuthMode {
+  /// `AUTH_NO_ENC_NO(0)` — No authentication, no encryption (used when SSP is enabled).
   noAuth(0),
-  pinCode(1),
+
+  /// `AUTH_OFF_ENC_OFF(48)` (`'0'`).
+  authOffEncOff(0x30),
+
+  /// `AUTH_ON_ENC_OFF(50)` (`'2'`).
+  authOnEncOff(0x32),
+
+  /// `AUTH_ON_ENC_ON(51)` (`'3'`) — Legacy PIN authentication and encryption enabled (used when SSP is disabled).
+  pinCode(0x33),
+
+  ///Legacy/alias values retained for backwards compatibility.
   sspJustWorks(2),
   sspNumericComparison(3),
-  sspPasskeyEntry(4);
+  sspPasskeyEntry(4),
+
+  /// `NOCHANGE(255)`.
+  noChange(0xFF);
+
+  /// Alias for [noAuth] matching `BluetoothPreference$AuthMode.AUTH_NO_ENC_NO`.
+  static const BtAuthMode authNoEncNo = noAuth;
+
+  /// Alias for [pinCode] matching `BluetoothPreference$AuthMode.AUTH_ON_ENC_ON`.
+  static const BtAuthMode authOnEncOn = pinCode;
 
   final int code;
   const BtAuthMode(this.code);
+
+  /// Maps a raw command byte (`0`, `0x30`, `0x32`, `0x33`, `0xFF`) to [BtAuthMode]
+  /// (`BluetoothPreference$AuthMode.getAuthMode`).
+  static BtAuthMode fromCommand(int command) {
+    for (final mode in values) {
+      if (mode.code == command) return mode;
+    }
+    return BtAuthMode.noChange;
+  }
 }
 
 /// Typed Bluetooth configuration preference (`getBluetoothPreference`, `updateBluetoothPreference`).
+///
+/// Combines both:
+/// - The `Bluetooth_21` MW-series Bluetooth preferences (`enableSsp`, `powerSaveMode`, `authMode`)
+///   from `com.brother.ptouch.sdk.BluetoothPreference` / `Bluetooth_21.java`.
+/// - The NVRAM `PrinterSettingItem` Bluetooth keys (`enableOnBoot`, `isDiscoverable`,
+///   `deviceName`, `autoConnection`, `pinCode`) from `PrinterSetting::GetBluetoothConfigData_forWrite`
+///   (`0x0022ebe0`) and `PrinterSetting::AddBluetoothConfigData_forWrite` (`0x0022d1a0`).
 class BluetoothPreference {
   final bool? enableOnBoot;
   final bool? isDiscoverable;
   final String? deviceName;
   final bool? autoConnection;
+  final BtSsp? enableSsp;
   final BtPowerSaveMode? powerSaveMode;
   final BtAuthMode? authMode;
   final String? pinCode;
@@ -839,6 +925,7 @@ class BluetoothPreference {
     this.isDiscoverable,
     this.deviceName,
     this.autoConnection,
+    this.enableSsp,
     this.powerSaveMode,
     this.authMode,
     this.pinCode,
@@ -1374,6 +1461,127 @@ class PrinterSettingManager {
   static final Uint8List applyResetCommand =
       Uint8List.fromList(const [0x1B, 0x69, 0x55, 0x78]);
 
+  /// `ESC i a 0x01 0x55 0x0D 0x8A` (`Bluetooth_21.getBluetoothSettingFromPrinter`: query SSP).
+  static final Uint8List readBtSspCommand = Uint8List.fromList(const [
+    0x1B,
+    0x69,
+    0x61,
+    0x01,
+    0x55,
+    0x0D,
+    0x8A,
+  ]);
+
+  /// `ESC i a 0x01 0x55 0x0D 0x88` (`Bluetooth_21.getBluetoothSettingFromPrinter`: query PowerSaveMode).
+  static final Uint8List readBtPowerSaveModeCommand =
+      Uint8List.fromList(const [
+    0x1B,
+    0x69,
+    0x61,
+    0x01,
+    0x55,
+    0x0D,
+    0x88,
+  ]);
+
+  /// `ESC i X S 1 0x01 0x00` (`Bluetooth_21.needBluetoothAuthChange`: query 32-byte MW-145BT firmware info).
+  static final Uint8List readMw145BtFirmInfoCommand =
+      Uint8List.fromList(const [
+    0x1B,
+    0x69,
+    0x58,
+    0x53,
+    0x31,
+    0x01,
+    0x00,
+  ]);
+
+  /// MW-series model IDs that use `Bluetooth_21` (`0x55 0x0D`) Bluetooth commands
+  /// (`Printer.getBluetoothPreference` / `Printer.updateBluetoothPreference`):
+  /// `MW-145BT` (`1`), `MW-260` (`2`), `MW-145MFi` (`34`), `MW-260MFi` (`35`), `MW-170` (`66`).
+  static const Set<int> bluetooth21SupportedModelIds = {1, 2, 34, 35, 66};
+
+  /// Checks whether [modelId] is an MW-series printer using `Bluetooth_21` (`0x55 0x0D`) commands.
+  static bool isBluetooth21Model(int? modelId) =>
+      modelId != null && bluetooth21SupportedModelIds.contains(modelId);
+
+  /// Builds the `Bluetooth_21` setting change command packet (`Bluetooth_21.createSettingChangeCommand`).
+  ///
+  /// Returns `null` if no settings need to be changed.
+  static Uint8List? buildBluetooth21SettingChangeCommand(
+    BluetoothPreference desired, {
+    BluetoothPreference? current,
+    bool isMw145Bt = false,
+    bool needAuthChange = false,
+  }) {
+    BtSsp targetSsp = desired.enableSsp ?? BtSsp.noChange;
+    if (targetSsp == BtSsp.noChange && desired.authMode != null) {
+      if (desired.authMode == BtAuthMode.noAuth) {
+        targetSsp = BtSsp.enable;
+      } else if (desired.authMode == BtAuthMode.pinCode ||
+          desired.authMode == BtAuthMode.authOnEncOff ||
+          desired.authMode == BtAuthMode.authOffEncOff) {
+        targetSsp = BtSsp.disable;
+      }
+    }
+
+    final currentSsp = current?.enableSsp ?? BtSsp.noChange;
+    final targetPower = desired.powerSaveMode ?? BtPowerSaveMode.noChange;
+    final currentPower = current?.powerSaveMode ?? BtPowerSaveMode.noChange;
+
+    final body = <int>[];
+
+    // 1. `createUpdateEnabledSspCommand`: `0x55 0x0D 0x0A <ssp_cmd>`
+    if (targetSsp != BtSsp.noChange && targetSsp != currentSsp) {
+      body.addAll([0x55, 0x0D, 0x0A, targetSsp.code & 0xFF]);
+    }
+
+    // 2. `createUpdateAuthCommand`: `0x55 0x0D 0x09 <auth_cmd>`
+    // Executed on MW-145BT with firmware "1.00" (`isMw145Bt && needAuthChange`),
+    // or when an explicit `authMode` is provided by the caller.
+    if (isMw145Bt && needAuthChange) {
+      if (targetSsp == BtSsp.enable) {
+        body.addAll([0x55, 0x0D, 0x09, BtAuthMode.noAuth.code & 0xFF]);
+      } else if (targetSsp == BtSsp.disable) {
+        body.addAll([0x55, 0x0D, 0x09, BtAuthMode.pinCode.code & 0xFF]);
+      }
+    } else if (desired.authMode != null &&
+        desired.authMode != BtAuthMode.noChange &&
+        desired.authMode != current?.authMode) {
+      body.addAll([0x55, 0x0D, 0x09, desired.authMode!.code & 0xFF]);
+    }
+
+    // 3. `createUpdatePowerSaveModeCommand`: `0x55 0x0D 0x08 <power_cmd>`
+    if (targetPower != BtPowerSaveMode.noChange &&
+        targetPower != currentPower) {
+      if (currentPower == BtPowerSaveMode.noChange ||
+          currentPower.code <= 2 ||
+          targetPower.code > 2) {
+        body.addAll([0x55, 0x0D, 0x08, targetPower.code & 0xFF]);
+      } else if (currentPower.code > 2 && targetPower.code <= 2) {
+        // When printer reports a PRE_* mode (3..5) and user requests a standard mode (0..2),
+        // Brother's `createUpdatePowerSaveModeCommand` shifts target command by +3 if not equal.
+        final shifted = targetPower.code + 3;
+        if (shifted != currentPower.code) {
+          body.addAll([0x55, 0x0D, 0x08, shifted & 0xFF]);
+        }
+      }
+    }
+
+    if (body.isEmpty) {
+      return null;
+    }
+
+    return Uint8List.fromList([
+      ...CommandCreator.setRasterModeCommand, // 1B 69 61 01
+      ...body,
+      0x55,
+      0x0D,
+      0x03, // commit/save Bluetooth_21 settings
+      ...CommandCreator.setDefaultModeCommand, // 1B 69 61 FF
+    ]);
+  }
+
   // ===========================================================================
   // High-Level Operations (`getPrinterSettings`, `updatePrinterSettings`, BT Prefs)
   // ===========================================================================
@@ -1774,45 +1982,181 @@ class PrinterSettingManager {
     );
   }
 
-  /// Queries the printer's Bluetooth configuration (`getBluetoothPreference`,
-  /// `PrinterSetting::GetBluetoothConfigData_forWrite` at `0x0022ebe0`).
+  /// Queries the printer's `Bluetooth_21` (`0x55 0x0D`) SSP, AuthMode, and PowerSaveMode settings
+  /// (`Bluetooth_21.getBluetoothSettingFromPrinter` in `Bluetooth_21.java`).
   Future<({int errorCode, BluetoothPreference preference})>
-      getBluetoothPreference({
-    Duration timeout = const Duration(seconds: 5),
+      _getBluetooth21Preference({
+    required Duration timeout,
   }) async {
-    final res = await getPrinterSettings(
-      const <PrinterSettingItem>[
-        PrinterSettingItem.btIsDiscoverable,
-        PrinterSettingItem.btDeviceName,
-        PrinterSettingItem.btBootMode,
-        PrinterSettingItem.btAutoConnection,
-      ],
-      timeout: timeout,
-    );
+    if (!transport.isConnected) {
+      await transport.connect();
+    }
 
-    final map = res.settings;
+    int errorCode = BrotherErrorCodes.errorNone;
+    BtSsp enableSsp = BtSsp.noChange;
+    BtPowerSaveMode powerSaveMode = BtPowerSaveMode.noChange;
+    BtAuthMode? authMode;
+
+    // 1. Query SSP (`1B 69 61 01 55 0D 8A` -> read 1B -> `1B 69 61 FF`)
+    try {
+      await transport.write(readBtSspCommand);
+      final sspResp = await transport.readExact(1, timeout: timeout);
+      await transport.write(CommandCreator.setDefaultModeCommand);
+      enableSsp = BtSsp.fromCommand(sspResp[0]);
+      if (enableSsp == BtSsp.enable) {
+        authMode = BtAuthMode.noAuth;
+      } else if (enableSsp == BtSsp.disable) {
+        authMode = BtAuthMode.pinCode;
+      }
+    } on TimeoutException {
+      await transport.write(CommandCreator.setDefaultModeCommand);
+      errorCode = BrotherErrorCodes.errorCommunicationFailure;
+    }
+
+    // 2. Query PowerSaveMode (`1B 69 61 01 55 0D 88` -> read 1B -> `1B 69 61 FF`)
+    try {
+      await transport.write(readBtPowerSaveModeCommand);
+      final powerResp = await transport.readExact(1, timeout: timeout);
+      await transport.write(CommandCreator.setDefaultModeCommand);
+      powerSaveMode = BtPowerSaveMode.fromCommand(powerResp[0]);
+    } on TimeoutException {
+      await transport.write(CommandCreator.setDefaultModeCommand);
+      errorCode = BrotherErrorCodes.errorCommunicationFailure;
+    }
+
     return (
-      errorCode: res.errorCode,
+      errorCode: errorCode,
       preference: BluetoothPreference(
-        isDiscoverable: map.containsKey(PrinterSettingItem.btIsDiscoverable)
-            ? map[PrinterSettingItem.btIsDiscoverable] == '1'
-            : null,
-        deviceName: map[PrinterSettingItem.btDeviceName],
-        enableOnBoot: map.containsKey(PrinterSettingItem.btBootMode)
-            ? map[PrinterSettingItem.btBootMode] == '1'
-            : null,
-        autoConnection: map.containsKey(PrinterSettingItem.btAutoConnection)
-            ? map[PrinterSettingItem.btAutoConnection] == '1'
-            : null,
+        enableSsp: enableSsp,
+        powerSaveMode: powerSaveMode,
+        authMode: authMode,
       ),
     );
   }
 
-  /// Updates the printer's Bluetooth configuration (`updateBluetoothPreference`,
-  /// `PrinterSetting::AddBluetoothConfigData_forWrite` at `0x0022d1a0`).
+  /// Checks whether an `MW-145BT` (`modelId == 1`) requires the explicit `0x55 0x0D 0x09`
+  /// authentication mode command (`Bluetooth_21.needBluetoothAuthChange` in `Bluetooth_21.java`).
+  ///
+  /// Sends `1B 69 58 53 31 01 00`, reads 32 bytes, and checks if the string contains `"1.00"`.
+  Future<({int errorCode, bool needsAuthChange})> _needBluetoothAuthChange({
+    int? modelId,
+    required Duration timeout,
+  }) async {
+    if (modelId != 1) {
+      return (errorCode: BrotherErrorCodes.errorNone, needsAuthChange: false);
+    }
+    try {
+      await transport.write(readMw145BtFirmInfoCommand);
+      final resp = await transport.readExact(32, timeout: timeout);
+      final str = latin1.decode(resp, allowInvalid: true);
+      return (
+        errorCode: BrotherErrorCodes.errorNone,
+        needsAuthChange: str.contains('1.00'),
+      );
+    } on TimeoutException {
+      return (
+        errorCode: BrotherErrorCodes.errorCommunicationFailure,
+        needsAuthChange: false,
+      );
+    }
+  }
+
+  /// Queries the printer's Bluetooth configuration (`getBluetoothPreference`:
+  /// `Bluetooth_21.getBluetoothSettingFromPrinter` for MW-series `0x55 0x0D` SSP & PowerSaveMode,
+  /// and `PrinterSetting::GetBluetoothConfigData_forWrite` at `0x0022ebe0` for NVRAM Bluetooth keys).
+  ///
+  /// - When [modelId] is one of [bluetooth21SupportedModelIds] (`MW-145BT`, `MW-145MFi`, `MW-260`,
+  ///   `MW-260MFi`, `MW-170`) or [queryBluetooth21] is `true`, executes the `Bluetooth_21`
+  ///   queries (`1B 69 61 01 55 0D 8A` for `enableSsp`/`authMode` and `1B 69 61 01 55 0D 88` for
+  ///   `powerSaveMode`).
+  /// - For non-MW models (unless [queryBluetooth21] is explicitly `false`), queries the 4 NVRAM
+  ///   Bluetooth `PrinterSettingItem` keys (`btIsDiscoverable`, `btDeviceName`, `btBootMode`,
+  ///   `btAutoConnection`) and optionally queries `Bluetooth_21` when [queryBluetooth21] is `true`.
+  Future<({int errorCode, BluetoothPreference preference})>
+      getBluetoothPreference({
+    int? modelId,
+    bool? queryBluetooth21,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final isMwBt21 = isBluetooth21Model(modelId);
+    final shouldQueryBt21 = queryBluetooth21 ?? isMwBt21;
+    final shouldQueryNvram = !isMwBt21;
+
+    int errorCode = BrotherErrorCodes.errorNone;
+    bool? isDiscoverable;
+    String? deviceName;
+    bool? enableOnBoot;
+    bool? autoConnection;
+    BtSsp? enableSsp;
+    BtPowerSaveMode? powerSaveMode;
+    BtAuthMode? authMode;
+
+    if (shouldQueryNvram) {
+      final res = await getPrinterSettings(
+        const <PrinterSettingItem>[
+          PrinterSettingItem.btIsDiscoverable,
+          PrinterSettingItem.btDeviceName,
+          PrinterSettingItem.btBootMode,
+          PrinterSettingItem.btAutoConnection,
+        ],
+        timeout: timeout,
+      );
+      errorCode = res.errorCode;
+      final map = res.settings;
+      isDiscoverable = map.containsKey(PrinterSettingItem.btIsDiscoverable)
+          ? map[PrinterSettingItem.btIsDiscoverable] == '1'
+          : null;
+      deviceName = map[PrinterSettingItem.btDeviceName];
+      enableOnBoot = map.containsKey(PrinterSettingItem.btBootMode)
+          ? map[PrinterSettingItem.btBootMode] == '1'
+          : null;
+      autoConnection = map.containsKey(PrinterSettingItem.btAutoConnection)
+          ? map[PrinterSettingItem.btAutoConnection] == '1'
+          : null;
+    }
+
+    if (shouldQueryBt21 &&
+        (!shouldQueryNvram || errorCode == BrotherErrorCodes.errorNone)) {
+      final bt21Res = await _getBluetooth21Preference(timeout: timeout);
+      if (bt21Res.errorCode != BrotherErrorCodes.errorNone) {
+        errorCode = bt21Res.errorCode;
+      }
+      enableSsp = bt21Res.preference.enableSsp;
+      powerSaveMode = bt21Res.preference.powerSaveMode;
+      authMode = bt21Res.preference.authMode;
+    }
+
+    return (
+      errorCode: errorCode,
+      preference: BluetoothPreference(
+        isDiscoverable: isDiscoverable,
+        deviceName: deviceName,
+        enableOnBoot: enableOnBoot,
+        autoConnection: autoConnection,
+        enableSsp: enableSsp,
+        powerSaveMode: powerSaveMode,
+        authMode: authMode,
+      ),
+    );
+  }
+
+  /// Updates the printer's Bluetooth configuration (`updateBluetoothPreference`:
+  /// `Bluetooth_21.updatePrinterBluetoothSetting` for `enableSsp`, `powerSaveMode`, and `authMode`,
+  /// and `PrinterSetting::AddBluetoothConfigData_forWrite` at `0x0022d1a0` for NVRAM Bluetooth keys).
+  ///
+  /// When [preference] specifies `enableSsp`, `powerSaveMode`, or `authMode` (or [modelId] is one of
+  /// [bluetooth21SupportedModelIds]), it executes the `Bluetooth_21` protocol:
+  /// 1. If [queryCurrentBeforeUpdate] is `true` ( matching `Bluetooth_21.updatePrinterBluetoothSetting`),
+  ///    queries the current SSP & PowerSaveMode from the printer first (and checks MW-145BT firmware
+  ///    `"1.00"` via `needBluetoothAuthChange` when `modelId == 1`).
+  /// 2. Emits `1B 69 61 01` + (`55 0D 0A <ssp>`) + (`55 0D 09 <auth>`) + (`55 0D 08 <power>`) +
+  ///    `55 0D 03` + `1B 69 61 FF`.
   Future<({int errorCode, Uint8List bytesSent})> updateBluetoothPreference(
     BluetoothPreference preference, {
+    int? modelId,
     bool saveSettings = true,
+    bool queryCurrentBeforeUpdate = false,
+    Duration timeout = const Duration(seconds: 5),
   }) async {
     final settings = <PrinterSettingItem, String>{};
     if (preference.isDiscoverable != null) {
@@ -1833,7 +2177,77 @@ class PrinterSettingManager {
     if (preference.pinCode != null) {
       settings[PrinterSettingItem.btPinCode] = preference.pinCode!;
     }
-    return updatePrinterSettings(settings, saveSettings: saveSettings);
+
+    final hasBt21Fields = (preference.enableSsp != null &&
+            preference.enableSsp != BtSsp.noChange) ||
+        (preference.powerSaveMode != null &&
+            preference.powerSaveMode != BtPowerSaveMode.noChange) ||
+        (preference.authMode != null &&
+            preference.authMode != BtAuthMode.noChange);
+
+    final totalBytesSent = BytesBuilder(copy: false);
+
+    if (settings.isNotEmpty) {
+      final nvramRes =
+          await updatePrinterSettings(settings, saveSettings: saveSettings);
+      if (nvramRes.errorCode != BrotherErrorCodes.errorNone) {
+        return nvramRes;
+      }
+      totalBytesSent.add(nvramRes.bytesSent);
+    }
+
+    if (hasBt21Fields || (settings.isEmpty && isBluetooth21Model(modelId))) {
+      if (!hasBt21Fields) {
+        return (
+          errorCode: BrotherErrorCodes.errorNone,
+          bytesSent: totalBytesSent.takeBytes(),
+        );
+      }
+      if (!transport.isConnected) {
+        await transport.connect();
+      }
+
+      BluetoothPreference? currentPref;
+      bool needAuthChange = false;
+      if (queryCurrentBeforeUpdate) {
+        final currentRes = await _getBluetooth21Preference(timeout: timeout);
+        if (currentRes.errorCode != BrotherErrorCodes.errorNone) {
+          return (
+            errorCode: currentRes.errorCode,
+            bytesSent: totalBytesSent.takeBytes(),
+          );
+        }
+        currentPref = currentRes.preference;
+
+        final authCheck = await _needBluetoothAuthChange(
+          modelId: modelId,
+          timeout: timeout,
+        );
+        if (authCheck.errorCode != BrotherErrorCodes.errorNone) {
+          return (
+            errorCode: authCheck.errorCode,
+            bytesSent: totalBytesSent.takeBytes(),
+          );
+        }
+        needAuthChange = authCheck.needsAuthChange;
+      }
+
+      final bt21Packet = buildBluetooth21SettingChangeCommand(
+        preference,
+        current: currentPref,
+        isMw145Bt: modelId == 1,
+        needAuthChange: needAuthChange,
+      );
+      if (bt21Packet != null) {
+        await transport.write(bt21Packet);
+        totalBytesSent.add(bt21Packet);
+      }
+    }
+
+    return (
+      errorCode: BrotherErrorCodes.errorNone,
+      bytesSent: totalBytesSent.takeBytes(),
+    );
   }
 }
 

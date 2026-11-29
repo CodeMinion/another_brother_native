@@ -1364,18 +1364,28 @@ class PrinterSession {
   /// Queries Bluetooth configuration preferences (`getBluetoothPreference`).
   Future<({int errorCode, BluetoothPreference preference})>
       getBluetoothPreference({
+    bool? queryBluetooth21,
     Duration timeout = const Duration(seconds: 5),
   }) =>
-      PrinterSettingManager(transport).getBluetoothPreference(timeout: timeout);
+      PrinterSettingManager(transport).getBluetoothPreference(
+        modelId: modelId,
+        queryBluetooth21: queryBluetooth21,
+        timeout: timeout,
+      );
 
   /// Updates Bluetooth configuration preferences (`updateBluetoothPreference`).
   Future<({int errorCode, Uint8List bytesSent})> updateBluetoothPreference(
     BluetoothPreference preference, {
     bool saveSettings = true,
+    bool queryCurrentBeforeUpdate = false,
+    Duration timeout = const Duration(seconds: 5),
   }) =>
       PrinterSettingManager(transport).updateBluetoothPreference(
         preference,
+        modelId: modelId,
         saveSettings: saveSettings,
+        queryCurrentBeforeUpdate: queryCurrentBeforeUpdate,
+        timeout: timeout,
       );
 
   /// Queries a Brother network printer's SNMP MIB metadata (`getNetPrinterInfo`).
