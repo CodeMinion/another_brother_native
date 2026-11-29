@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
+import 'package:universal_io/io.dart';
 import '../core/checksum.dart';
 import '../core/status_parser.dart';
 import '../ports/printer_transport.dart';

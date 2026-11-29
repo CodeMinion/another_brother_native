@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:another_brother_native/brother_printer.dart';
+import 'package:universal_io/io.dart';
 
 /// Linux BlueZ Discovery Service (`bluetoothctl devices`).
 class LinuxBluetoothDiscoveryService implements PrinterDiscoveryService {

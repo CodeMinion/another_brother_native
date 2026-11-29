@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
+import 'package:universal_io/io.dart';
 
 import '../core/model_registry.dart';
 import '../ports/printer_discovery.dart';

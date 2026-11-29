@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
+import 'package:universal_io/io.dart';
 
 /// Network printer metadata returned by `getNetPrinterInfo`
 /// (`com.brother.ptouch.sdk.NetPrinter` / `CWSConnect::getValueFromMIB` at `0x0021dbb0`).

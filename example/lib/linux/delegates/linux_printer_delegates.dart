@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:another_brother_native/brother_printer.dart';
+import 'package:universal_io/io.dart';
 
 /// Linux BlueZ D-Bus BLE GATT Device Delegate (`org.bluez.GattCharacteristic1`).
 ///

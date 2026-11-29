@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/io.dart';
 import 'dart:typed_data';
 import 'package:another_brother_native/brother_printer.dart';
 import 'package:test/test.dart';
