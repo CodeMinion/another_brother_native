@@ -409,18 +409,57 @@ class LinuxUsbDeviceDelegate implements UsbBulkDeviceDelegate {
       WebHardwareHandleRegistry.usbDevices[devicePath] = _usbDevice!;
     }
 
-    await _usbDevice!.callMethod<JSPromise<JSAny?>>('open'.toJS).toDart;
+    final vid = ((_usbDevice!['vendorId'] as JSNumber?)?.toDartInt ?? 0x04f9)
+        .toRadixString(16)
+        .padLeft(4, '0');
+    final pid = ((_usbDevice!['productId'] as JSNumber?)?.toDartInt ?? 0)
+        .toRadixString(16)
+        .padLeft(4, '0');
+    final productName =
+        (_usbDevice!['productName'] as JSString?)?.toDart.trim() ??
+            'Brother USB ($vid:$pid)';
+
+    try {
+      await _usbDevice!.callMethod<JSPromise<JSAny?>>('open'.toJS).toDart;
+    } catch (e) {
+      final errStr = e.toString();
+      if (errStr.contains('SecurityError') || errStr.contains('Access denied')) {
+        throw StateError(
+          'WebUSB Permission Denied opening $productName (USB ID $vid:$pid): $e\n'
+          'On Linux, Chrome opens the raw /dev/bus/usb/<BUS>/<DEV> node. Grant read/write permission by running:\n'
+          '  1) Find bus/device: lsusb -d $vid:$pid\n'
+          '  2) Grant permission: sudo chmod a+rw /dev/bus/usb/\$(lsusb -d $vid:$pid | awk \'{print \$2"/"substr(\$4,1,3)}\')\n'
+          '  (Or add a permanent udev rule: echo \'SUBSYSTEM=="usb", ATTR{idVendor}=="04f9", MODE="0666", GROUP="plugdev"\' | sudo tee /etc/udev/rules.d/99-brother-webusb.rules && sudo udevadm control --reload-rules && sudo udevadm trigger)',
+        );
+      }
+      rethrow;
+    }
+
     if (_usbDevice!['configuration'] == null) {
       await _usbDevice!
           .callMethod<JSPromise<JSAny?>>('selectConfiguration'.toJS, 1.toJS)
           .toDart;
     }
-    await _usbDevice!
-        .callMethod<JSPromise<JSAny?>>(
-          'claimInterface'.toJS,
-          interfaceNumber.toJS,
-        )
-        .toDart;
+
+    try {
+      await _usbDevice!
+          .callMethod<JSPromise<JSAny?>>(
+            'claimInterface'.toJS,
+            interfaceNumber.toJS,
+          )
+          .toDart;
+    } catch (e) {
+      final errStr = e.toString();
+      if (errStr.contains('NetworkError') || errStr.contains('claimInterface')) {
+        throw StateError(
+          'WebUSB could not claim USB Interface $interfaceNumber on $productName ($vid:$pid): $e\n'
+          'A Linux kernel driver (usblp) or daemon (ipp-usb) is holding the USB interface. Release it by running:\n'
+          '  sudo systemctl stop ipp-usb && sudo modprobe -r usblp',
+        );
+      }
+      rethrow;
+    }
+
     await _usbDevice!
         .callMethod<JSPromise<JSAny?>>(
           'selectAlternateInterface'.toJS,
