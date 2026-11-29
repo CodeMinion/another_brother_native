@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:another_brother_native/brother_printer.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:universal_io/io.dart';
 
 import 'linux/adapters/linux_printer_adapters.dart';
 import 'linux/delegates/linux_printer_delegates.dart';

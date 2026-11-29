@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
+import 'package:universal_io/io.dart';
 
 /// Decoded RGBA image buffer (`width * height * 4` bytes).
 class DecodedRgbaImage {

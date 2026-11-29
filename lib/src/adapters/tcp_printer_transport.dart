@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:typed_data';
+import 'package:universal_io/io.dart';
 import '../ports/printer_transport.dart';
 
 /// TCP / Wi-Fi Socket Transport Adapter (`dart:io` - Pure Dart).

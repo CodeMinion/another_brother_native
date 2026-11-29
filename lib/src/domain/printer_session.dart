@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:typed_data';
+import 'package:universal_io/io.dart';
 import '../adapters/snmp_printer_client.dart';
 import '../core/custom_paper.dart';
 import '../core/model_registry.dart';
