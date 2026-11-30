@@ -146,10 +146,22 @@ class IosBleGattDeviceDelegate extends BleGattDeviceDelegate {
     // only expose the `write` property (`writeWithoutResponse == false`).
     final useWithoutResponse =
         withoutResponse && wc.properties.writeWithoutResponse;
-    await wc.write(
-      chunk,
-      withoutResponse: useWithoutResponse,
-    );
+
+    // Respect the live CoreBluetooth negotiated MTU (`mtuNow - 3`, e.g. 185 - 3 = 182 bytes
+    // on RJ-4250WB over iOS) so writes never fail with `dataLen: 500 > max: 182`.
+    final currentMtu = _device?.mtuNow ?? _negotiatedMtu;
+    if (currentMtu > 0) {
+      _negotiatedMtu = currentMtu;
+    }
+    final maxSlice = negotiatedPayloadMtu;
+    for (int offset = 0; offset < chunk.length; offset += maxSlice) {
+      final end =
+          (offset + maxSlice < chunk.length) ? offset + maxSlice : chunk.length;
+      await wc.write(
+        Uint8List.sublistView(chunk, offset, end),
+        withoutResponse: useWithoutResponse,
+      );
+    }
   }
 
   @override

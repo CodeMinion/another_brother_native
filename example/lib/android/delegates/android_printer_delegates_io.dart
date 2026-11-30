@@ -146,10 +146,20 @@ class AndroidBleGattDeviceDelegate extends BleGattDeviceDelegate {
     // only expose the `write` property (`writeWithoutResponse == false`).
     final useWithoutResponse =
         withoutResponse && wc.properties.writeWithoutResponse;
-    await wc.write(
-      chunk,
-      withoutResponse: useWithoutResponse,
-    );
+
+    final currentMtu = _device?.mtuNow ?? _negotiatedMtu;
+    if (currentMtu > 0) {
+      _negotiatedMtu = currentMtu;
+    }
+    final maxSlice = negotiatedPayloadMtu;
+    for (int offset = 0; offset < chunk.length; offset += maxSlice) {
+      final end =
+          (offset + maxSlice < chunk.length) ? offset + maxSlice : chunk.length;
+      await wc.write(
+        Uint8List.sublistView(chunk, offset, end),
+        withoutResponse: useWithoutResponse,
+      );
+    }
   }
 
   @override
