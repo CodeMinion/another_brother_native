@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:another_brother_native/brother_printer.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:universal_io/io.dart';
 
+import 'android/adapters/android_printer_adapters.dart';
+import 'android/delegates/android_printer_delegates.dart';
 import 'linux/adapters/linux_printer_adapters.dart';
 import 'linux/delegates/linux_printer_delegates.dart';
 
@@ -14,18 +17,26 @@ void main() {
 }
 
 class BrotherLinuxExampleApp extends StatelessWidget {
-  const BrotherLinuxExampleApp({super.key});
+  final bool? isAndroidOverride;
+
+  const BrotherLinuxExampleApp({
+    super.key,
+    this.isAndroidOverride,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final isAndroid = isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
     return MaterialApp(
-      title: 'Brother QL-1110NWB Linux Bluetooth & USB Sample',
+      title: isAndroid
+          ? 'Brother Printer Android Bluetooth, BLE, Wi-Fi & USB Sample'
+          : 'Brother QL-1110NWB Linux Bluetooth & USB Sample',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0D47A1)),
         useMaterial3: true,
       ),
-      home: const BluetoothPrinterPage(),
+      home: BluetoothPrinterPage(isAndroidOverride: isAndroidOverride),
     );
   }
 }
@@ -97,7 +108,12 @@ enum ExamplePrinter {
 }
 
 class BluetoothPrinterPage extends StatefulWidget {
-  const BluetoothPrinterPage({super.key});
+  final bool? isAndroidOverride;
+
+  const BluetoothPrinterPage({
+    super.key,
+    this.isAndroidOverride,
+  });
 
   @override
   State<BluetoothPrinterPage> createState() => _BluetoothPrinterPageState();
@@ -140,14 +156,38 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
   final PrinterModelInfo _rj4250Model = ModelRegistry.findByName('RJ_4250WB')!;
   final PrinterModelInfo _ptP910Model = ModelRegistry.findByName('PT_P910BT')!;
   final PrinterModelInfo _pj773Model = ModelRegistry.findByName('PJ_773')!;
-  final LinuxBluetoothDiscoveryService _btDiscoveryService =
+
+  final LinuxBluetoothDiscoveryService _linuxBtDiscoveryService =
       LinuxBluetoothDiscoveryService();
-  final LinuxUsbDiscoveryService _usbDiscoveryService =
+  final LinuxUsbDiscoveryService _linuxUsbDiscoveryService =
       LinuxUsbDiscoveryService();
-  final LinuxBleDiscoveryService _bleDiscoveryService =
+  final LinuxBleDiscoveryService _linuxBleDiscoveryService =
       LinuxBleDiscoveryService();
-  final LinuxWifiDiscoveryService _wifiDiscoveryService =
+  final LinuxWifiDiscoveryService _linuxWifiDiscoveryService =
       LinuxWifiDiscoveryService();
+
+  final AndroidBluetoothDiscoveryService _androidBtDiscoveryService =
+      AndroidBluetoothDiscoveryService();
+  final AndroidUsbDiscoveryService _androidUsbDiscoveryService =
+      AndroidUsbDiscoveryService();
+  final AndroidBleDiscoveryService _androidBleDiscoveryService =
+      AndroidBleDiscoveryService();
+  final AndroidWifiDiscoveryService _androidWifiDiscoveryService =
+      AndroidWifiDiscoveryService();
+
+  bool get _isAndroid =>
+      widget.isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+  String get _platformLabel => _isAndroid ? 'Android' : 'Linux';
+
+  PrinterDiscoveryService get _btDiscoveryService =>
+      _isAndroid ? _androidBtDiscoveryService : _linuxBtDiscoveryService;
+  PrinterDiscoveryService get _usbDiscoveryService =>
+      _isAndroid ? _androidUsbDiscoveryService : _linuxUsbDiscoveryService;
+  PrinterDiscoveryService get _bleDiscoveryService =>
+      _isAndroid ? _androidBleDiscoveryService : _linuxBleDiscoveryService;
+  PrinterDiscoveryService get _wifiDiscoveryService =>
+      _isAndroid ? _androidWifiDiscoveryService : _linuxWifiDiscoveryService;
+
   final TextEditingController _manualIpController =
       TextEditingController(text: '192.168.1.42');
 
@@ -305,9 +345,6 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
     _initRj4250CustomPaperBinSync();
     _loadRj4250CustomPaperBinAsset();
     _generateSampleLabelImage();
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      _scanDevices();
-    }
   }
 
   void _initRj4250CustomPaperBinSync() {
@@ -358,9 +395,6 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
       _statusMessage = _buildSelectionStatusMessage();
     });
     _generateSampleLabelImage();
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      _scanDevices();
-    }
   }
 
   void _selectConnectionMode(PrinterPortType port) {
@@ -372,9 +406,6 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
       _statusMessage = _buildSelectionStatusMessage();
     });
     _generateSampleLabelImage();
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      _scanDevices();
-    }
   }
 
   String _buildSelectionStatusMessage() {
@@ -471,12 +502,12 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                 : (_isQlWifiMode
                     ? 'Wi-Fi TCP (Port 9100) • 300 DPI${isTwoColor ? " 2-Color Red/Black" : " Continuous Roll"}'
                     : (_isUsbMode
-                        ? 'Linux USB Bulk (/dev/usb/lp*)'
+                        ? '$_platformLabel USB Bulk (${_isAndroid ? "UsbManager" : "/dev/usb/lp*"})'
                         : (_isPtP910Mode
                             ? 'Bluetooth RFCOMM • 360 DPI TZe'
                             : (_isQl820Mode
                                 ? 'Bluetooth RFCOMM • ${isTwoColor ? "2-Color Red/Black (DK-22251)" : "300 DPI Roll"}'
-                                : 'Linux Bluetooth RFCOMM'))))));
+                                : '$_platformLabel Bluetooth RFCOMM'))))));
     final subPainter = TextPainter(
       text: TextSpan(
         text:
@@ -547,14 +578,18 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
     setState(() {
       _isScanning = true;
       _statusMessage = isUsb
-          ? 'Scanning Linux USB printer devices (/dev/usb/lp* & lsusb)...'
+          ? (_isAndroid
+              ? 'Scanning Android USB OTG printer devices (UsbManager 0x04f9)...'
+              : 'Scanning Linux USB printer devices (/dev/usb/lp* & lsusb)...')
           : (isBle
               ? 'Scanning BLE printers (3000ms timeout) for RJ-4250WB...'
               : (isWifi
                   ? 'Scanning LAN for ${_targetModel.name} Wi-Fi printers (SNMP UDP 161 & mDNS port 9100)...'
                   : (isPt
                       ? 'Scanning paired Bluetooth Classic printers for PT-P910BT...'
-                      : 'Scanning Linux BlueZ devices via bluetoothctl...')));
+                      : (_isAndroid
+                          ? 'Scanning paired Android Bluetooth Classic devices...'
+                          : 'Scanning Linux BlueZ devices via bluetoothctl...'))));
     });
 
     final PrinterDiscoveryService service = isUsb
@@ -582,14 +617,18 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
       } else {
         _selectedDevice = null;
         _statusMessage = isUsb
-            ? 'No USB printers found at /dev/usb/lp*. You can add a simulated QL-1110NWB to test the full USB print flow.'
+            ? (_isAndroid
+                ? 'No USB OTG Brother printers found. You can add a simulated ${_targetModel.name} to test the full USB print flow.'
+                : 'No USB printers found at /dev/usb/lp*. You can add a simulated QL-1110NWB to test the full USB print flow.')
             : (isBle
                 ? 'No BLE printers found. Click "Add Simulated RJ-4250WB" to test the BLE + RJ4250WB-RD4inch.bin print flow.'
                 : (isWifi
                     ? 'No Wi-Fi printers discovered via broadcast. Enter a printer IP below or click "Add Simulated ${_targetModel.name}" to test the Wi-Fi TCP 9100 print flow.'
                     : (isPt
                         ? 'No paired PT-P910BT Bluetooth printers found. Click "Add Simulated PT-P910BT" to test the PT.W36 Bluetooth print flow.'
-                        : 'No Bluetooth devices found via bluetoothctl. You can add a simulated QL-1110NWB to test the full print flow.')));
+                        : (_isAndroid
+                            ? 'No paired Bluetooth Classic printers found. You can add a simulated ${_targetModel.name} to test the full print flow.'
+                            : 'No Bluetooth devices found via bluetoothctl. You can add a simulated QL-1110NWB to test the full print flow.'))));
       }
     });
   }
@@ -673,11 +712,12 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
 
   void _addSimulatedPrinter() {
     final modelName = _targetModel.name;
+    final platform = _platformLabel;
     final DiscoveredPrinter simulated;
     if (_isUsbMode) {
       simulated = DiscoveredPrinter(
-        modelName: '$modelName (Simulated Linux USB)',
-        identifier: '/dev/usb/lp0',
+        modelName: '$modelName (Simulated $platform USB)',
+        identifier: _isAndroid ? '/dev/bus/usb/001/002' : '/dev/usb/lp0',
         portType: PrinterPortType.usb,
         metadata: <String, dynamic>{
           'simulated': true,
@@ -716,41 +756,41 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
         },
       );
     } else if (_isPtP910Mode) {
-      simulated = const DiscoveredPrinter(
-        modelName: 'PT-P910BT (Simulated Linux BT)',
+      simulated = DiscoveredPrinter(
+        modelName: 'PT-P910BT (Simulated $platform BT)',
         identifier: '00:80:77:91:0B:AA',
         portType: PrinterPortType.bluetoothClassic,
-        metadata: <String, dynamic>{
+        metadata: const <String, dynamic>{
           'simulated': true,
           'labelName': 'PT.W36',
         },
       );
     } else if (_isQl820Mode) {
-      simulated = const DiscoveredPrinter(
-        modelName: 'QL-820NWB (Simulated Linux BT)',
+      simulated = DiscoveredPrinter(
+        modelName: 'QL-820NWB (Simulated $platform BT)',
         identifier: '00:80:77:82:0B:AA',
         portType: PrinterPortType.bluetoothClassic,
-        metadata: <String, dynamic>{
+        metadata: const <String, dynamic>{
           'simulated': true,
           'labelName': 'W62RB',
         },
       );
     } else if (_isRj4250Mode) {
-      simulated = const DiscoveredPrinter(
-        modelName: 'RJ-4250WB (Simulated Linux BT)',
+      simulated = DiscoveredPrinter(
+        modelName: 'RJ-4250WB (Simulated $platform BT)',
         identifier: 'DC:0D:30:42:50:EC',
         portType: PrinterPortType.bluetoothClassic,
-        metadata: <String, dynamic>{
+        metadata: const <String, dynamic>{
           'simulated': true,
           'customPaperBin': 'RJ4250WB-RD4inch.bin',
         },
       );
     } else {
-      simulated = const DiscoveredPrinter(
-        modelName: 'QL-1110NWB (Simulated Linux BT)',
+      simulated = DiscoveredPrinter(
+        modelName: 'QL-1110NWB (Simulated $platform BT)',
         identifier: '00:80:77:11:10:AA',
         portType: PrinterPortType.bluetoothClassic,
-        metadata: <String, dynamic>{'simulated': true},
+        metadata: const <String, dynamic>{'simulated': true},
       );
     }
     setState(() {
@@ -838,7 +878,8 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
     final isSimulated = selected.metadata['simulated'] == true;
     late final PrinterTransport transport;
     SimulatedRj4250BleGattDelegate? simBleDelegate;
-    LinuxRfcommEndpointDelegate? rfcommDelegate;
+    LinuxRfcommEndpointDelegate? linuxRfcommDelegate;
+    AndroidRfcommEndpointDelegate? androidRfcommDelegate;
 
     if (selected.portType == PrinterPortType.ble) {
       // Legacy equivalent:
@@ -852,6 +893,8 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
           mediaWidthMm: paper.physicalWidthMm,
         );
         bleDelegate = simBleDelegate;
+      } else if (_isAndroid) {
+        bleDelegate = AndroidBleGattDeviceDelegate.fromDiscovered(selected);
       } else {
         bleDelegate = LinuxBleGattDeviceDelegate.fromDiscovered(selected);
       }
@@ -908,14 +951,22 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
       );
     } else if (selected.portType == PrinterPortType.usb) {
       transport = UsbPrinterTransport(
-        device: LinuxUsbDeviceDelegate.fromDiscovered(selected),
+        device: _isAndroid
+            ? AndroidUsbDeviceDelegate.fromDiscovered(selected)
+            : LinuxUsbDeviceDelegate.fromDiscovered(selected),
+      );
+    } else if (_isAndroid) {
+      androidRfcommDelegate =
+          AndroidRfcommEndpointDelegate.fromDiscovered(selected);
+      transport = SerialStreamPrinterTransport(
+        endpoint: androidRfcommDelegate,
       );
     } else {
-      rfcommDelegate = LinuxRfcommEndpointDelegate(
+      linuxRfcommDelegate = LinuxRfcommEndpointDelegate(
         macAddress: selected.identifier,
       );
       transport = SerialStreamPrinterTransport(
-        endpoint: rfcommDelegate,
+        endpoint: linuxRfcommDelegate,
       );
     }
 
@@ -934,6 +985,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
             autoCut: true,
             halftoneMode: HalftoneMode.patternDither,
             compressPackBits: true,
+            pollCompletionAfterPrint: !isSimulated,
           )
         : (_isPtP910Mode
             // Legacy equivalent:
@@ -952,6 +1004,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                 cutAtEnd: true,
                 halftoneMode: HalftoneMode.patternDither,
                 compressPackBits: true,
+                pollCompletionAfterPrint: !isSimulated,
               )
             : (_isPj773Mode
                 // Legacy equivalent:
@@ -968,6 +1021,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                         true, // Safely masked by PrinterSpec (PJ-773 has no cutter)
                     halftoneMode: HalftoneMode.errorDiffusion,
                     compressPackBits: true,
+                    pollCompletionAfterPrint: !isSimulated,
                   )
                 : (_isQl820Mode
                     // Legacy equivalent:
@@ -983,6 +1037,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                         cutAtEnd: true,
                         halftoneMode: HalftoneMode.patternDither,
                         compressPackBits: true,
+                        pollCompletionAfterPrint: !isSimulated,
                       )
                     : PrintSettings(
                         modelId: _ql1110Model.id, // 54 (QL-1110NWB)
@@ -990,6 +1045,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                         autoCut: true,
                         halftoneMode: HalftoneMode.patternDither,
                         compressPackBits: true,
+                        pollCompletionAfterPrint: !isSimulated,
                       ))));
 
     try {
@@ -1017,9 +1073,11 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                               '(${paper.paperName} ${paper.physicalWidthMm}mm${_isTwoColorRedBlack ? " 2-Color Red/Black" : ""} roll)'
                           : (_isBleMode
                               ? ' (with ${_rj4250BinBytes.length}B $_rj4250BinPaperName custom paper .bin)'
-                              : (rfcommDelegate != null
-                                  ? ' on RFCOMM channel ${rfcommDelegate.activeChannel}'
-                                  : '')))));
+                              : (linuxRfcommDelegate != null
+                                  ? ' on RFCOMM channel ${linuxRfcommDelegate.activeChannel}'
+                                  : (androidRfcommDelegate != null
+                                      ? ' on Android RFCOMM channel ${androidRfcommDelegate.activeChannel}'
+                                      : ''))))));
           _statusMessage =
               'Print succeeded on ${selected.modelName} ($_modeLabel)! Transmitted ${result.bytesTransmitted} bytes$transportExtra '
               '(States: ${result.stateHistory.map((s) => s.name).join(" -> ")}).';
@@ -1049,43 +1107,77 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
     final paper = _activePaper;
     final binDef = _rj4250BinDef;
 
+    final isCompactScreen = MediaQuery.sizeOf(context).width < 760;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(
           'Brother ${_targetModel.name} (ID ${_targetModel.id}) — $_modeLabel',
+          style: isCompactScreen ? const TextStyle(fontSize: 13) : null,
         ),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: <Widget>[
-          TextButton.icon(
-            onPressed: _isScanning ? null : _addSimulatedPrinter,
-            icon: const Icon(Icons.bug_report_outlined, size: 18),
-            label: Text('Add Simulated ${_targetModel.name}'),
-          ),
-          const SizedBox(width: 8),
-          FilledButton.icon(
-            onPressed: _isScanning ? null : _scanDevices,
-            icon: _isScanning
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(
-                    _isUsbMode
-                        ? Icons.usb
-                        : (_isWifiMode
-                            ? Icons.wifi_find
-                            : Icons.bluetooth_searching),
-                    size: 18,
+          Flexible(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  TextButton.icon(
+                    style: isCompactScreen
+                        ? TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          )
+                        : null,
+                    onPressed: _isScanning ? null : _addSimulatedPrinter,
+                    icon: Icon(
+                      Icons.bug_report_outlined,
+                      size: isCompactScreen ? 15 : 18,
+                    ),
+                    label: Text(
+                      'Add Simulated ${_targetModel.name}',
+                      style:
+                          isCompactScreen ? const TextStyle(fontSize: 11) : null,
+                    ),
                   ),
-            label: Text(
-              _isScanning ? 'Scanning...' : 'Scan $_modeLabel',
+                  SizedBox(width: isCompactScreen ? 4 : 8),
+                  FilledButton.icon(
+                    style: isCompactScreen
+                        ? FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          )
+                        : null,
+                    onPressed: _isScanning ? null : _scanDevices,
+                    icon: _isScanning
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            _isUsbMode
+                                ? Icons.usb
+                                : (_isWifiMode
+                                    ? Icons.wifi_find
+                                    : Icons.bluetooth_searching),
+                            size: isCompactScreen ? 15 : 18,
+                          ),
+                    label: Text(
+                      _isScanning ? 'Scanning...' : 'Scan $_modeLabel',
+                      style:
+                          isCompactScreen ? const TextStyle(fontSize: 11) : null,
+                    ),
+                  ),
+                  SizedBox(width: isCompactScreen ? 6 : 16),
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 16),
         ],
       ),
-      body: Padding(
+      body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1117,27 +1209,32 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                               ?.copyWith(fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(width: 10),
-                        SegmentedButton<ExamplePrinter>(
-                          key: const ValueKey<String>('printer_selector'),
-                          showSelectedIcon: false,
-                          style: SegmentedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
+                        Flexible(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SegmentedButton<ExamplePrinter>(
+                              key: const ValueKey<String>('printer_selector'),
+                              showSelectedIcon: false,
+                              style: SegmentedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              segments: ExamplePrinter.values
+                                  .map(
+                                    (ExamplePrinter p) =>
+                                        ButtonSegment<ExamplePrinter>(
+                                      value: p,
+                                      label: Text(p.displayName),
+                                    ),
+                                  )
+                                  .toList(),
+                              selected: <ExamplePrinter>{_selectedPrinter},
+                              onSelectionChanged: (_isScanning || _isPrinting)
+                                  ? null
+                                  : (Set<ExamplePrinter> selection) {
+                                      _selectPrinter(selection.first);
+                                    },
+                            ),
                           ),
-                          segments: ExamplePrinter.values
-                              .map(
-                                (ExamplePrinter p) =>
-                                    ButtonSegment<ExamplePrinter>(
-                                  value: p,
-                                  label: Text(p.displayName),
-                                ),
-                              )
-                              .toList(),
-                          selected: <ExamplePrinter>{_selectedPrinter},
-                          onSelectionChanged: (_isScanning || _isPrinting)
-                              ? null
-                              : (Set<ExamplePrinter> selection) {
-                                  _selectPrinter(selection.first);
-                                },
                         ),
                       ],
                     ),
@@ -1158,28 +1255,34 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                               ?.copyWith(fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(width: 10),
-                        SegmentedButton<PrinterPortType>(
-                          key: const ValueKey<String>('connection_selector'),
-                          showSelectedIcon: false,
-                          style: SegmentedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
+                        Flexible(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SegmentedButton<PrinterPortType>(
+                              key:
+                                  const ValueKey<String>('connection_selector'),
+                              showSelectedIcon: false,
+                              style: SegmentedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              segments: _availablePorts
+                                  .map(
+                                    (PrinterPortType port) =>
+                                        ButtonSegment<PrinterPortType>(
+                                      value: port,
+                                      icon: Icon(_portIcon(port), size: 18),
+                                      label: Text(_portLabel(port)),
+                                    ),
+                                  )
+                                  .toList(),
+                              selected: <PrinterPortType>{_connectionMode},
+                              onSelectionChanged: (_isScanning || _isPrinting)
+                                  ? null
+                                  : (Set<PrinterPortType> selection) {
+                                      _selectConnectionMode(selection.first);
+                                    },
+                            ),
                           ),
-                          segments: _availablePorts
-                              .map(
-                                (PrinterPortType port) =>
-                                    ButtonSegment<PrinterPortType>(
-                                  value: port,
-                                  icon: Icon(_portIcon(port), size: 18),
-                                  label: Text(_portLabel(port)),
-                                ),
-                              )
-                              .toList(),
-                          selected: <PrinterPortType>{_connectionMode},
-                          onSelectionChanged: (_isScanning || _isPrinting)
-                              ? null
-                              : (Set<PrinterPortType> selection) {
-                                  _selectConnectionMode(selection.first);
-                                },
                         ),
                       ],
                     ),
@@ -1227,347 +1330,357 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
             ),
             const SizedBox(height: 16),
 
-            // Main content: Left = Discovered Printers, Right = Label Preview & Print
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  // Left Column: Discovered Bluetooth / USB / BLE / Wi-Fi Devices
-                  Expanded(
-                    flex: 5,
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+            // Main content: Left/Top = Discovered Printers, Right/Bottom = Label Preview & Print
+            LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                final isCompact = constraints.maxWidth < 760;
+
+                final devicesCard = Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: <Widget>[
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: <Widget>[
-                                Expanded(
-                                  child: Text(
-                                    'Discovered $_modeLabel Devices (${visibleDevices.length})',
-                                    style:
-                                        Theme.of(context).textTheme.titleMedium,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                FilterChip(
-                                  label: Text('Only ${_targetModel.name}'),
-                                  selected: _onlyShowTargetModel,
-                                  onSelected: (bool val) {
-                                    setState(() {
-                                      _onlyShowTargetModel = val;
-                                    });
-                                  },
-                                ),
-                              ],
+                            Expanded(
+                              child: Text(
+                                'Discovered $_modeLabel Devices (${visibleDevices.length})',
+                                style: Theme.of(context).textTheme.titleMedium,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                            if (_isWifiMode) ...<Widget>[
-                              const SizedBox(height: 8),
-                              Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _manualIpController,
-                                      decoration: InputDecoration(
-                                        isDense: true,
-                                        prefixIcon:
-                                            const Icon(Icons.lan_outlined),
-                                        labelText:
-                                            '${_targetModel.name} IPv4 Address (TCP Port 9100)',
-                                        hintText:
-                                            'e.g. 192.168.1.42 or 192.168.118.1',
-                                        border: const OutlineInputBorder(),
-                                      ),
-                                      onSubmitted: _addManualWifiIp,
-                                    ),
+                            const SizedBox(width: 8),
+                            FilterChip(
+                              label: Text('Only ${_targetModel.name}'),
+                              selected: _onlyShowTargetModel,
+                              onSelected: (bool val) {
+                                setState(() {
+                                  _onlyShowTargetModel = val;
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                        if (_isWifiMode) ...<Widget>[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: TextField(
+                                  controller: _manualIpController,
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    prefixIcon: const Icon(Icons.lan_outlined),
+                                    labelText:
+                                        '${_targetModel.name} IPv4 Address (TCP Port 9100)',
+                                    hintText:
+                                        'e.g. 192.168.1.42 or 192.168.118.1',
+                                    border: const OutlineInputBorder(),
                                   ),
-                                  const SizedBox(width: 8),
+                                  onSubmitted: _addManualWifiIp,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              OutlinedButton.icon(
+                                onPressed: () => _addManualWifiIp(),
+                                icon: const Icon(Icons.add_link),
+                                label: const Text('Add IP'),
+                              ),
+                            ],
+                          ),
+                        ],
+                        const Divider(),
+                        if (visibleDevices.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 24),
+                            child: Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Icon(
+                                    _isUsbMode
+                                        ? Icons.usb_off
+                                        : (_isWifiMode
+                                            ? Icons.wifi_off
+                                            : Icons.bluetooth_disabled),
+                                    size: 48,
+                                    color: Colors.grey,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    'No $_modeLabel printers discovered.',
+                                  ),
+                                  const SizedBox(height: 8),
                                   OutlinedButton.icon(
-                                    onPressed: () => _addManualWifiIp(),
-                                    icon: const Icon(Icons.add_link),
-                                    label: const Text('Add IP'),
+                                    onPressed: _addSimulatedPrinter,
+                                    icon: const Icon(Icons.add),
+                                    label: Text(
+                                      'Add Simulated ${_targetModel.name} ($_modeLabel)',
+                                    ),
                                   ),
                                 ],
                               ),
-                            ],
-                            const Divider(),
-                            Expanded(
-                              child: visibleDevices.isEmpty
-                                  ? Center(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          Icon(
-                                            _isUsbMode
-                                                ? Icons.usb_off
-                                                : (_isWifiMode
-                                                    ? Icons.wifi_off
-                                                    : Icons.bluetooth_disabled),
-                                            size: 48,
-                                            color: Colors.grey,
-                                          ),
-                                          const SizedBox(height: 12),
-                                          Text(
-                                            'No $_modeLabel printers discovered.',
-                                          ),
-                                          const SizedBox(height: 8),
-                                          OutlinedButton.icon(
-                                            onPressed: _addSimulatedPrinter,
-                                            icon: const Icon(Icons.add),
-                                            label: Text(
-                                              'Add Simulated ${_targetModel.name} ($_modeLabel)',
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    )
-                                  : ListView.builder(
-                                      itemCount: visibleDevices.length,
-                                      itemBuilder:
-                                          (BuildContext context, int index) {
-                                        final device = visibleDevices[index];
-                                        final isSelected =
-                                            _selectedDevice?.identifier ==
-                                                device.identifier;
-                                        final idPrefix = device.portType ==
-                                                PrinterPortType.usb
-                                            ? 'Device'
-                                            : (device.portType ==
-                                                    PrinterPortType.tcp
-                                                ? 'IP'
-                                                : 'MAC');
-                                        final localName = device
-                                            .metadata['localName'] as String?;
-                                        final tcpPort =
-                                            device.metadata['port'] as int?;
-                                        return ListTile(
-                                          selected: isSelected,
-                                          onTap: () {
-                                            setState(() {
-                                              _selectedDevice = device;
-                                            });
-                                          },
-                                          leading: Icon(
-                                            isSelected
-                                                ? Icons.radio_button_checked
-                                                : Icons.radio_button_unchecked,
-                                            color: isSelected
-                                                ? Theme.of(context)
-                                                    .colorScheme
-                                                    .primary
-                                                : null,
-                                          ),
-                                          title: Text(
-                                            device.modelName,
-                                            style: TextStyle(
-                                              fontWeight: isSelected
-                                                  ? FontWeight.bold
-                                                  : FontWeight.normal,
-                                            ),
-                                          ),
-                                          subtitle: Text(
-                                            '$idPrefix: ${device.identifier}'
-                                            '${tcpPort != null ? ":$tcpPort" : ""}'
-                                            '${localName != null ? " • LocalName: $localName" : ""}'
-                                            ' • ${device.portType.name}',
-                                          ),
-                                          trailing: Icon(
-                                            device.portType ==
-                                                    PrinterPortType.usb
-                                                ? Icons.usb
-                                                : (device.portType ==
-                                                        PrinterPortType.ble
-                                                    ? Icons.bluetooth_connected
-                                                    : (device.portType ==
-                                                            PrinterPortType.tcp
-                                                        ? Icons.wifi
-                                                        : Icons.print)),
-                                          ),
-                                        );
-                                      },
-                                    ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-
-                  // Right Column: Label Image Preview, Roll / Custom Paper Bin Selector & Print Action
-                  Expanded(
-                    flex: 5,
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: <Widget>[
-                                Text(
-                                  _isPj773Mode
-                                      ? 'Page Preview (PaperSize.${paper.paperName} • ${paper.physicalWidthMm}x${paper.physicalLengthMm}mm Sheet)'
-                                      : 'Label Preview (${paper.paperName} • ${paper.physicalWidthMm}mm Roll)',
-                                  style:
-                                      Theme.of(context).textTheme.titleMedium,
-                                ),
-                                if (!_isRj4250Mode)
-                                  SegmentedButton<int>(
-                                    segments: _paperOptions
-                                        .map(
-                                          (PaperProfile p) =>
-                                              ButtonSegment<int>(
-                                            value: p.paperId,
-                                            label: Text(
-                                              _isPtP910Mode
-                                                  ? 'PT.${p.paperName} (${p.physicalWidthMm}mm)'
-                                                  : (_isPj773Mode
-                                                      ? '${p.paperName} (${p.physicalWidthMm}x${p.physicalLengthMm}mm)'
-                                                      : (p.paperId ==
-                                                              PaperDatabase
-                                                                  .ql62mmRedBlackContinuous
-                                                                  .paperId
-                                                          ? '${p.paperName} (${p.physicalWidthMm}mm Red/Black)'
-                                                          : '${p.paperName} (${p.physicalWidthMm}mm)')),
-                                            ),
-                                          ),
-                                        )
-                                        .toList(),
-                                    selected: <int>{_selectedPaper.paperId},
-                                    onSelectionChanged: (Set<int> selectedIds) {
-                                      final chosen = _paperOptions.firstWhere(
-                                        (PaperProfile p) =>
-                                            p.paperId == selectedIds.first,
-                                      );
-                                      setState(() {
-                                        if (_isPj773Mode) {
-                                          _selectedPjPaper = chosen;
-                                        } else if (_isPtP910Mode) {
-                                          _selectedPtPaper = chosen;
-                                        } else if (_isQl820Mode) {
-                                          _selectedQl820Paper = chosen;
-                                        } else {
-                                          _selectedQlPaper = chosen;
-                                        }
-                                        _statusMessage = _isPj773Mode
-                                            ? 'Selected PaperSize.${chosen.paperName} (${chosen.physicalWidthMm}x${chosen.physicalLengthMm}mm full-page sheet, ${chosen.widthDots} dots wide @ 300 DPI).'
-                                            : 'Selected ${_isPtP910Mode ? "PT." : ""}${chosen.paperName} (${chosen.physicalWidthMm}mm continuous roll, ${chosen.widthDots} dots wide).';
-                                      });
-                                      _generateSampleLabelImage();
-                                    },
-                                  )
-                                else
-                                  Chip(
-                                    avatar: const Icon(
-                                      Icons.description_outlined,
-                                      size: 18,
-                                    ),
-                                    label: Text(
-                                      '$_rj4250BinPaperName (${_rj4250BinBytes.length}B .bin)',
+                          )
+                        else
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 280),
+                            child: ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: visibleDevices.length,
+                              itemBuilder: (BuildContext context, int index) {
+                                final device = visibleDevices[index];
+                                final isSelected =
+                                    _selectedDevice?.identifier ==
+                                        device.identifier;
+                                final idPrefix = device.portType ==
+                                        PrinterPortType.usb
+                                    ? 'Device'
+                                    : (device.portType == PrinterPortType.tcp
+                                        ? 'IP'
+                                        : 'MAC');
+                                final localName =
+                                    device.metadata['localName'] as String?;
+                                final tcpPort =
+                                    device.metadata['port'] as int?;
+                                return ListTile(
+                                  selected: isSelected,
+                                  onTap: () {
+                                    setState(() {
+                                      _selectedDevice = device;
+                                    });
+                                  },
+                                  leading: Icon(
+                                    isSelected
+                                        ? Icons.radio_button_checked
+                                        : Icons.radio_button_unchecked,
+                                    color: isSelected
+                                        ? Theme.of(context).colorScheme.primary
+                                        : null,
+                                  ),
+                                  title: Text(
+                                    device.modelName,
+                                    style: TextStyle(
+                                      fontWeight: isSelected
+                                          ? FontWeight.bold
+                                          : FontWeight.normal,
                                     ),
                                   ),
-                                IconButton(
-                                  tooltip: 'Regenerate preview image',
-                                  icon: const Icon(Icons.refresh, size: 20),
-                                  onPressed: _isPrinting
-                                      ? null
-                                      : _generateSampleLabelImage,
-                                ),
-                              ],
+                                  subtitle: Text(
+                                    '$idPrefix: ${device.identifier}'
+                                    '${tcpPort != null ? ":$tcpPort" : ""}'
+                                    '${localName != null ? " • LocalName: $localName" : ""}'
+                                    ' • ${device.portType.name}',
+                                  ),
+                                  trailing: Icon(
+                                    device.portType == PrinterPortType.usb
+                                        ? Icons.usb
+                                        : (device.portType ==
+                                                PrinterPortType.ble
+                                            ? Icons.bluetooth_connected
+                                            : (device.portType ==
+                                                    PrinterPortType.tcp
+                                                ? Icons.wifi
+                                                : Icons.print)),
+                                  ),
+                                );
+                              },
                             ),
-                            if (_isRj4250Mode && binDef != null) ...<Widget>[
-                              const SizedBox(height: 8),
-                              Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .primaryContainer
-                                      .withValues(alpha: 0.45),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  'Custom Paper Bin: $_rj4250BinAssetPath (${_rj4250BinBytes.length} bytes) • '
-                                  'ESC i U O Target: Series \'${String.fromCharCode(binDef.seriesCode)}\' / Model \'${String.fromCharCode(binDef.modelCode)}\' (RJ-4250WB) • '
-                                  'Width: ${binDef.metricDisplayName} (${binDef.inchDisplayName}) • '
-                                  'Printable: ${binDef.widthDots} dots (${binDef.paperWidthDots} total dots @ 203 DPI, '
-                                  'Right Offset: ${binDef.rightPinOffsetDots} dots, Feed Margin: ${binDef.feedMarginDots} dots)',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ),
-                            ],
-                            const Divider(),
-                            Expanded(
-                              child: Center(
-                                child: _previewImage == null
-                                    ? const CircularProgressIndicator()
-                                    : Container(
-                                        decoration: BoxDecoration(
-                                          border: Border.all(
-                                            color: Colors.grey.shade400,
-                                          ),
-                                          boxShadow: const <BoxShadow>[
-                                            BoxShadow(
-                                              color: Colors.black12,
-                                              blurRadius: 8,
-                                            ),
-                                          ],
-                                        ),
-                                        child: RawImage(
-                                          image: _previewImage,
-                                          fit: BoxFit.contain,
-                                        ),
-                                      ),
-                              ),
-                            ),
-                            const SizedBox(height: 16),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+
+                final previewCard = Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: <Widget>[
                             Text(
-                              _selectedDevice == null
-                                  ? 'Select a $_modeLabel printer from the list to enable printing.'
-                                  : 'Target: ${_selectedDevice!.modelName} (${_selectedDevice!.identifier}) • Mode: $_modeLabel • Paper: ${paper.paperName} (${paper.physicalWidthMm}mm)',
-                              style: Theme.of(context).textTheme.bodySmall,
+                              _isPj773Mode
+                                  ? 'Page Preview (PaperSize.${paper.paperName} • ${paper.physicalWidthMm}x${paper.physicalLengthMm}mm Sheet)'
+                                  : 'Label Preview (${paper.paperName} • ${paper.physicalWidthMm}mm Roll)',
+                              style: Theme.of(context).textTheme.titleMedium,
                             ),
-                            const SizedBox(height: 8),
-                            FilledButton.icon(
-                              onPressed: (_selectedDevice == null ||
-                                      _isPrinting ||
-                                      _rgbaPixels == null)
-                                  ? null
-                                  : _printSelected,
-                              icon: _isPrinting
-                                  ? const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
+                            if (!_isRj4250Mode)
+                              SegmentedButton<int>(
+                                segments: _paperOptions
+                                    .map(
+                                      (PaperProfile p) => ButtonSegment<int>(
+                                        value: p.paperId,
+                                        label: Text(
+                                          _isPtP910Mode
+                                              ? 'PT.${p.paperName} (${p.physicalWidthMm}mm)'
+                                              : (_isPj773Mode
+                                                  ? '${p.paperName} (${p.physicalWidthMm}x${p.physicalLengthMm}mm)'
+                                                  : (p.paperId ==
+                                                          PaperDatabase
+                                                              .ql62mmRedBlackContinuous
+                                                              .paperId
+                                                      ? '${p.paperName} (${p.physicalWidthMm}mm Red/Black)'
+                                                      : '${p.paperName} (${p.physicalWidthMm}mm)')),
+                                        ),
                                       ),
                                     )
-                                  : const Icon(Icons.send),
-                              label: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                                child: Text(
-                                  _isPrinting
-                                      ? 'Printing to ${_selectedDevice?.modelName} over $_modeLabel...'
-                                      : 'Print ${paper.paperName} (${paper.physicalWidthMm}mm) Label over $_modeLabel',
+                                    .toList(),
+                                selected: <int>{_selectedPaper.paperId},
+                                onSelectionChanged: (Set<int> selectedIds) {
+                                  final chosen = _paperOptions.firstWhere(
+                                    (PaperProfile p) =>
+                                        p.paperId == selectedIds.first,
+                                  );
+                                  setState(() {
+                                    if (_isPj773Mode) {
+                                      _selectedPjPaper = chosen;
+                                    } else if (_isPtP910Mode) {
+                                      _selectedPtPaper = chosen;
+                                    } else if (_isQl820Mode) {
+                                      _selectedQl820Paper = chosen;
+                                    } else {
+                                      _selectedQlPaper = chosen;
+                                    }
+                                    _statusMessage = _isPj773Mode
+                                        ? 'Selected PaperSize.${chosen.paperName} (${chosen.physicalWidthMm}x${chosen.physicalLengthMm}mm full-page sheet, ${chosen.widthDots} dots wide @ 300 DPI).'
+                                        : 'Selected ${_isPtP910Mode ? "PT." : ""}${chosen.paperName} (${chosen.physicalWidthMm}mm continuous roll, ${chosen.widthDots} dots wide).';
+                                  });
+                                  _generateSampleLabelImage();
+                                },
+                              )
+                            else
+                              Chip(
+                                avatar: const Icon(
+                                  Icons.description_outlined,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  '$_rj4250BinPaperName (${_rj4250BinBytes.length}B .bin)',
                                 ),
                               ),
+                            IconButton(
+                              tooltip: 'Regenerate preview image',
+                              icon: const Icon(Icons.refresh, size: 20),
+                              onPressed: _isPrinting
+                                  ? null
+                                  : _generateSampleLabelImage,
                             ),
                           ],
                         ),
-                      ),
+                        if (_isRj4250Mode && binDef != null) ...<Widget>[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .primaryContainer
+                                  .withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'Custom Paper Bin: $_rj4250BinAssetPath (${_rj4250BinBytes.length} bytes) • '
+                              'ESC i U O Target: Series \'${String.fromCharCode(binDef.seriesCode)}\' / Model \'${String.fromCharCode(binDef.modelCode)}\' (RJ-4250WB) • '
+                              'Width: ${binDef.metricDisplayName} (${binDef.inchDisplayName}) • '
+                              'Printable: ${binDef.widthDots} dots (${binDef.paperWidthDots} total dots @ 203 DPI, '
+                              'Right Offset: ${binDef.rightPinOffsetDots} dots, Feed Margin: ${binDef.feedMarginDots} dots)',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                        const Divider(),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: 140,
+                            maxHeight: isCompact ? 220 : 280,
+                          ),
+                          child: Center(
+                            child: _previewImage == null
+                                ? const CircularProgressIndicator()
+                                : Container(
+                                    decoration: BoxDecoration(
+                                      border: Border.all(
+                                        color: Colors.grey.shade400,
+                                      ),
+                                      boxShadow: const <BoxShadow>[
+                                        BoxShadow(
+                                          color: Colors.black12,
+                                          blurRadius: 8,
+                                        ),
+                                      ],
+                                    ),
+                                    child: RawImage(
+                                      image: _previewImage,
+                                      fit: BoxFit.contain,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          _selectedDevice == null
+                              ? 'Select a $_modeLabel printer from the list to enable printing.'
+                              : 'Target: ${_selectedDevice!.modelName} (${_selectedDevice!.identifier}) • Mode: $_modeLabel • Paper: ${paper.paperName} (${paper.physicalWidthMm}mm)',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          onPressed: (_selectedDevice == null ||
+                                  _isPrinting ||
+                                  _rgbaPixels == null)
+                              ? null
+                              : _printSelected,
+                          icon: _isPrinting
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.send),
+                          label: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Text(
+                              _isPrinting
+                                  ? 'Printing to ${_selectedDevice?.modelName} over $_modeLabel...'
+                                  : 'Print ${paper.paperName} (${paper.physicalWidthMm}mm) Label over $_modeLabel',
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                );
+
+                return isCompact
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          devicesCard,
+                          const SizedBox(height: 12),
+                          previewCard,
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Expanded(flex: 5, child: devicesCard),
+                          const SizedBox(width: 16),
+                          Expanded(flex: 5, child: previewCard),
+                        ],
+                      );
+              },
             ),
           ],
         ),

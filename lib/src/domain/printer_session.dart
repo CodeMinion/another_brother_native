@@ -855,14 +855,24 @@ class PrinterSession {
       // 6. Optional Post-Print Status Poll (`BasePrinter::checkPrintStatus` at `0x001b6c40`)
       if (cfg.pollCompletionAfterPrint) {
         _transitionTo(PrinterSessionState.pollingJobEnd);
-        await transport.write(CommandCreator.requestStatusCommand);
+        final isPj = modelInfo.series == PrinterSeries.pj;
+        if (isPj || !printerSpec.changeStatusModeSupported) {
+          await transport.write(CommandCreator.requestStatusCommand);
+        }
         final deadline = DateTime.now().add(cfg.statusTimeout);
         while (true) {
           final remaining = deadline.difference(DateTime.now());
           final sliceTimeout = remaining.isNegative
               ? const Duration(milliseconds: 200)
               : remaining;
-          final endRaw = await transport.readExact(32, timeout: sliceTimeout);
+          Uint8List endRaw;
+          try {
+            endRaw = await transport.readExact(32, timeout: sliceTimeout);
+          } on TimeoutException {
+            // If no automatic notification arrived within statusTimeout, job bytes
+            // have already flushed over the radio/bus; break out cleanly.
+            break;
+          }
           final endStatus = StatusParser.parse(
             endRaw,
             mode: cfg.statusParseMode,
@@ -882,11 +892,21 @@ class PrinterSession {
             );
           }
 
-          // `statusType == 0x01` (Print completed) or `phaseType == 0x00` (Waiting to receive / Idle)
-          final isStillPrinting =
+          // `statusType == 0x01` (Print completed)
+          if (endStatus.statusType == 0x01) {
+            break;
+          }
+
+          // `statusType == 0x05` / `0x06` (Phase change: 0x01 = Printing, 0x00 = Waiting to receive / Idle)
+          final isPrintingPhase =
               (endStatus.statusType == 0x05 || endStatus.statusType == 0x06) &&
                   endStatus.phaseType == 0x01;
-          if (!isStillPrinting || DateTime.now().isAfter(deadline)) {
+          if (!isPrintingPhase &&
+              endStatus.statusType == 0x00 &&
+              endStatus.phaseType == 0x00) {
+            break;
+          }
+          if (DateTime.now().isAfter(deadline)) {
             break;
           }
         }
