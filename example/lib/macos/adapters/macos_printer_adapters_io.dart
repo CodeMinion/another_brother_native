@@ -49,7 +49,16 @@ class MacosBluetoothDiscoveryService implements PrinterDiscoveryService {
       // Ignore if Bluetooth adapter is disabled or unavailable.
     }
 
-    // 2. Also run a short discovery scan for nearby unpaired printers
+    // Matching com.brother.ptouch.sdk.connection.BluetoothConnection.getPrinterDevice():
+    // if paired/bonded Bluetooth Classic devices were already returned by macOS IOBluetooth,
+    // do not start an active IOBluetoothDeviceInquiry baseband scan right before connecting,
+    // because an active inquiry holds the radio in inquiry mode and causes subsequent
+    // RFCOMM openRFCOMMChannelAsync calls to stall or fail.
+    if (seenMacs.isNotEmpty) {
+      return;
+    }
+
+    // 2. Fallback: run a short discovery scan if no paired devices were returned
     StreamSubscription<BtcDevice>? sub;
     final discoveredQueue = <DiscoveredPrinter>[];
     try {

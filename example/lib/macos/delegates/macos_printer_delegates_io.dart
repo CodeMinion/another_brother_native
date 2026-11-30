@@ -247,10 +247,33 @@ class MacosRfcommEndpointDelegate implements StreamEndpointDelegate {
       await _classicBluetooth.stopDiscovery();
     } catch (_) {}
 
-    final conn = await _classicBluetooth.connect(
-      address: macAddress,
-      uuid: sppUuid,
-    );
+    // Retry up to 3 times with short backoff so back-to-back print jobs
+    // (such as PT chain-print loops that disconnect and immediately reconnect)
+    // succeed even while macOS IOBluetooth is finishing L2CAP/RFCOMM teardown.
+    BtcConnection? conn;
+    Object? lastError;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      try {
+        conn = await _classicBluetooth.connect(
+          address: macAddress,
+          uuid: sppUuid,
+        );
+        break;
+      } catch (e) {
+        lastError = e;
+        if (attempt < 2) {
+          await Future<void>.delayed(
+            Duration(milliseconds: 350 * (attempt + 1)),
+          );
+        }
+      }
+    }
+    if (conn == null) {
+      throw StateError(
+        'Failed to connect macOS Bluetooth Classic RFCOMM ($sppUuid) to $macAddress'
+        '${lastError != null ? ": $lastError" : ""}',
+      );
+    }
     _connection = conn;
 
     await _dataSub?.cancel();
@@ -293,11 +316,18 @@ class MacosRfcommEndpointDelegate implements StreamEndpointDelegate {
     _connection = null;
     if (wasOpen && conn != null) {
       try {
-        await conn.close();
-      } catch (_) {}
+        await conn.finish();
+      } catch (_) {
+        try {
+          await conn.close();
+        } catch (_) {}
+      }
       try {
         conn.dispose();
       } catch (_) {}
+      // Allow macOS IOBluetooth RFCOMM / L2CAP channel teardown to settle
+      // before an immediate subsequent printImage() reconnects.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     }
   }
 }

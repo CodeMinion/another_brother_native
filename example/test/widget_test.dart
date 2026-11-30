@@ -5,6 +5,8 @@ import 'package:brother_printer_example/ios/adapters/ios_printer_adapters.dart';
 import 'package:brother_printer_example/ios/delegates/ios_printer_delegates.dart';
 import 'package:brother_printer_example/macos/adapters/macos_printer_adapters.dart';
 import 'package:brother_printer_example/macos/delegates/macos_printer_delegates.dart';
+import 'package:brother_printer_example/windows/adapters/windows_printer_adapters.dart';
+import 'package:brother_printer_example/windows/delegates/windows_printer_delegates.dart';
 import 'package:brother_printer_example/main.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -765,5 +767,199 @@ void main() {
     await tester.pump();
     expect(find.text('QL-1110NWB (Simulated iOS USB)'), findsOneWidget);
     expect(find.textContaining('Device: ea://0x04f9:0x20a8'), findsOneWidget);
+  });
+
+  test(
+      'Windows discovery adapters and transport delegates use flutter_classic_bluetooth, permission_handler, usbprint.sys, and flutter_blue_plus',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    const classicBtChannel =
+        MethodChannel('flutter_classic_bluetooth/methods');
+    const permissionChannel =
+        MethodChannel('flutter.baseflow.com/permissions/methods');
+    const mockWindowsUsbChannel =
+        MethodChannel('another_brother_native/windows_usb_mock');
+
+    final writtenRfcommChunks = <Uint8List>[];
+    final writtenUsbChunks = <Uint8List>[];
+    final requestedPermissionSets = <List<int>>[];
+
+    messenger.setMockMethodCallHandler(permissionChannel,
+        (MethodCall call) async {
+      if (call.method == 'requestPermissions') {
+        final perms = (call.arguments as List<Object?>).cast<int>();
+        requestedPermissionSets.add(perms);
+        return <int, int>{
+          for (final p in perms) p: 1,
+        };
+      }
+      return null;
+    });
+
+    messenger.setMockMethodCallHandler(classicBtChannel,
+        (MethodCall call) async {
+      switch (call.method) {
+        case 'getPairedDevices':
+          return <Map<String, Object?>>[
+            <String, Object?>{
+              'address': '00:80:77:11:10:AA',
+              'name': 'QL-1110NWB',
+              'bondState': 'bonded',
+              'type': 'classic',
+              'uuids': <String>[],
+            },
+          ];
+        case 'startDiscovery':
+        case 'stopDiscovery':
+          return null;
+        case 'connect':
+          final args = call.arguments as Map<Object?, Object?>;
+          return <String, Object?>{
+            'id': 1,
+            'address': args['address'],
+          };
+        case 'write':
+          final args = call.arguments as Map<Object?, Object?>;
+          writtenRfcommChunks.add(args['data'] as Uint8List);
+          return null;
+        case 'disconnect':
+          return null;
+      }
+      return null;
+    });
+
+    messenger.setMockMethodCallHandler(mockWindowsUsbChannel,
+        (MethodCall call) async {
+      switch (call.method) {
+        case 'connectUsb':
+          return true;
+        case 'writeUsb':
+          final args = call.arguments as Map<Object?, Object?>;
+          writtenUsbChunks.add(args['data'] as Uint8List);
+          return null;
+        case 'readUsb':
+          return Uint8List.fromList(List<int>.filled(32, 0x80));
+        case 'disconnectUsb':
+          return null;
+      }
+      return null;
+    });
+
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(permissionChannel, null);
+      messenger.setMockMethodCallHandler(classicBtChannel, null);
+      messenger.setMockMethodCallHandler(mockWindowsUsbChannel, null);
+    });
+
+    // 1. Verify Windows Bluetooth Classic discovery via flutter_classic_bluetooth + permission_handler
+    final btDevices = await WindowsBluetoothDiscoveryService()
+        .discover(timeout: const Duration(milliseconds: 200))
+        .toList();
+    expect(requestedPermissionSets, isNotEmpty);
+    expect(btDevices, isNotEmpty);
+    expect(btDevices.first.modelName, 'QL-1110NWB');
+    expect(btDevices.first.identifier, '00:80:77:11:10:AA');
+    expect(btDevices.first.portType, PrinterPortType.bluetoothClassic);
+
+    // 2. Verify Windows USB discovery via usbprint.sys device lister
+    final expectedUsbPath =
+        WindowsUsbDiscoveryService.buildUsbPrintSymbolicLink(
+      vidHex: '04f9',
+      pidHex: '20a8',
+      serial: 'A1B2C3D4',
+    );
+    final usbDevices = await WindowsUsbDiscoveryService(
+      deviceLister: () async => <Map<String, dynamic>>[
+        <String, dynamic>{
+          'vendorId': 0x04f9,
+          'productId': 0x20a8,
+          'productName': 'QL-1110NWB',
+          'serialNumber': 'A1B2C3D4',
+        },
+      ],
+    ).discover().toList();
+    expect(usbDevices, hasLength(1));
+    expect(usbDevices.single.modelName, 'QL-1110NWB');
+    expect(usbDevices.single.identifier, expectedUsbPath);
+    expect(usbDevices.single.portType, PrinterPortType.usb);
+
+    // 3. Verify Windows RFCOMM delegate via flutter_classic_bluetooth (including multiple open/close cycles)
+    for (int cycle = 0; cycle < 2; cycle++) {
+      final rfcommDelegate =
+          WindowsRfcommEndpointDelegate.fromDiscovered(btDevices.first);
+      await rfcommDelegate.open();
+      expect(rfcommDelegate.isOpen, isTrue);
+      expect(rfcommDelegate.activeChannel, 1);
+      await rfcommDelegate
+          .writeBytes(Uint8List.fromList(const <int>[0x1B, 0x40]));
+      await rfcommDelegate.close();
+      expect(rfcommDelegate.isOpen, isFalse);
+    }
+    expect(writtenRfcommChunks, hasLength(2));
+
+    // 4. Verify Windows USB delegate
+    final usbDelegate = WindowsUsbDeviceDelegate.fromDiscovered(
+      usbDevices.single,
+      channel: mockWindowsUsbChannel,
+    );
+    await usbDelegate.open();
+    expect(usbDelegate.isOpen, isTrue);
+    await usbDelegate
+        .bulkTransferOut(Uint8List.fromList(const <int>[0x1B, 0x69, 0x53]));
+    expect(writtenUsbChunks, hasLength(1));
+    final statusReply = await usbDelegate.bulkTransferIn(32);
+    expect(statusReply, hasLength(32));
+    await usbDelegate.close();
+    expect(usbDelegate.isOpen, isFalse);
+
+    // 5. Verify Windows BLE delegate factory construction for flutter_blue_plus (WinRT)
+    final bleDelegate = WindowsBleGattDeviceDelegate.fromDiscovered(
+      const DiscoveredPrinter(
+        modelName: 'RJ-4250WB_50EC',
+        identifier: 'DC:0D:30:42:50:EC',
+        portType: PrinterPortType.ble,
+        metadata: <String, dynamic>{
+          'localName': 'RJ-4250WB_50EC',
+          'macAddress': 'DC:0D:30:42:50:EC',
+        },
+      ),
+    );
+    expect(bleDelegate.macAddress, 'DC:0D:30:42:50:EC');
+    expect(bleDelegate.localName, 'RJ-4250WB_50EC');
+  });
+
+  testWidgets('Windows UI mode works end-to-end across Bluetooth and usbprint.sys USB',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      const BrotherLinuxExampleApp(isWindowsOverride: true),
+    );
+
+    // Default QL-1110NWB on Windows Bluetooth
+    await tester.tap(find.text('Add Simulated QL-1110NWB'));
+    await tester.pump();
+    expect(find.text('QL-1110NWB (Simulated Windows BT)'), findsOneWidget);
+
+    // Switch to USB mode on Windows
+    await tester.tap(find.text('USB'));
+    await tester.pump();
+    await tester.tap(find.text('Add Simulated QL-1110NWB'));
+    await tester.pump();
+    expect(find.text('QL-1110NWB (Simulated Windows USB)'), findsOneWidget);
+    expect(
+      find.textContaining(
+        r'Device: \\?\usb#vid_04f9&pid_20a8#0000#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}',
+      ),
+      findsOneWidget,
+    );
   });
 }
