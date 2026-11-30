@@ -15,6 +15,7 @@ dependencies:
   universal_io: ^2.3.1
   flutter_blue_plus: ^2.3.16
   bluetooth_classic: ^0.0.4
+  flutter_classic_bluetooth: ^1.7.6
   permission_handler: ^13.0.2
   flutter_android_usb_bulk_transfer: ^0.0.3
 dev_dependencies:

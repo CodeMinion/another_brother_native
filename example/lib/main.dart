@@ -11,6 +11,8 @@ import 'android/adapters/android_printer_adapters.dart';
 import 'android/delegates/android_printer_delegates.dart';
 import 'linux/adapters/linux_printer_adapters.dart';
 import 'linux/delegates/linux_printer_delegates.dart';
+import 'macos/adapters/macos_printer_adapters.dart';
+import 'macos/delegates/macos_printer_delegates.dart';
 
 void main() {
   runApp(const BrotherLinuxExampleApp());
@@ -18,25 +20,34 @@ void main() {
 
 class BrotherLinuxExampleApp extends StatelessWidget {
   final bool? isAndroidOverride;
+  final bool? isMacOSOverride;
 
   const BrotherLinuxExampleApp({
     super.key,
     this.isAndroidOverride,
+    this.isMacOSOverride,
   });
 
   @override
   Widget build(BuildContext context) {
     final isAndroid = isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+    final isMacOS = isMacOSOverride ??
+        (!isAndroid && isAndroidOverride == null && !kIsWeb && Platform.isMacOS);
     return MaterialApp(
       title: isAndroid
           ? 'Brother Printer Android Bluetooth, BLE, Wi-Fi & USB Sample'
-          : 'Brother QL-1110NWB Linux Bluetooth & USB Sample',
+          : (isMacOS
+              ? 'Brother Printer macOS Bluetooth, BLE, Wi-Fi & USB Sample'
+              : 'Brother QL-1110NWB Linux Bluetooth & USB Sample'),
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0D47A1)),
         useMaterial3: true,
       ),
-      home: BluetoothPrinterPage(isAndroidOverride: isAndroidOverride),
+      home: BluetoothPrinterPage(
+        isAndroidOverride: isAndroidOverride,
+        isMacOSOverride: isMacOSOverride,
+      ),
     );
   }
 }
@@ -109,10 +120,12 @@ enum ExamplePrinter {
 
 class BluetoothPrinterPage extends StatefulWidget {
   final bool? isAndroidOverride;
+  final bool? isMacOSOverride;
 
   const BluetoothPrinterPage({
     super.key,
     this.isAndroidOverride,
+    this.isMacOSOverride,
   });
 
   @override
@@ -175,18 +188,38 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
   final AndroidWifiDiscoveryService _androidWifiDiscoveryService =
       AndroidWifiDiscoveryService();
 
+  final MacosBluetoothDiscoveryService _macosBtDiscoveryService =
+      MacosBluetoothDiscoveryService();
+  final MacosUsbDiscoveryService _macosUsbDiscoveryService =
+      MacosUsbDiscoveryService();
+  final MacosBleDiscoveryService _macosBleDiscoveryService =
+      MacosBleDiscoveryService();
+  final MacosWifiDiscoveryService _macosWifiDiscoveryService =
+      MacosWifiDiscoveryService();
+
   bool get _isAndroid =>
       widget.isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
-  String get _platformLabel => _isAndroid ? 'Android' : 'Linux';
+  bool get _isMacOS =>
+      widget.isMacOSOverride ??
+      (!_isAndroid &&
+          widget.isAndroidOverride == null &&
+          !kIsWeb &&
+          Platform.isMacOS);
+  String get _platformLabel =>
+      _isAndroid ? 'Android' : (_isMacOS ? 'macOS' : 'Linux');
 
-  PrinterDiscoveryService get _btDiscoveryService =>
-      _isAndroid ? _androidBtDiscoveryService : _linuxBtDiscoveryService;
-  PrinterDiscoveryService get _usbDiscoveryService =>
-      _isAndroid ? _androidUsbDiscoveryService : _linuxUsbDiscoveryService;
-  PrinterDiscoveryService get _bleDiscoveryService =>
-      _isAndroid ? _androidBleDiscoveryService : _linuxBleDiscoveryService;
-  PrinterDiscoveryService get _wifiDiscoveryService =>
-      _isAndroid ? _androidWifiDiscoveryService : _linuxWifiDiscoveryService;
+  PrinterDiscoveryService get _btDiscoveryService => _isAndroid
+      ? _androidBtDiscoveryService
+      : (_isMacOS ? _macosBtDiscoveryService : _linuxBtDiscoveryService);
+  PrinterDiscoveryService get _usbDiscoveryService => _isAndroid
+      ? _androidUsbDiscoveryService
+      : (_isMacOS ? _macosUsbDiscoveryService : _linuxUsbDiscoveryService);
+  PrinterDiscoveryService get _bleDiscoveryService => _isAndroid
+      ? _androidBleDiscoveryService
+      : (_isMacOS ? _macosBleDiscoveryService : _linuxBleDiscoveryService);
+  PrinterDiscoveryService get _wifiDiscoveryService => _isAndroid
+      ? _androidWifiDiscoveryService
+      : (_isMacOS ? _macosWifiDiscoveryService : _linuxWifiDiscoveryService);
 
   final TextEditingController _manualIpController =
       TextEditingController(text: '192.168.1.42');
@@ -502,7 +535,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                 : (_isQlWifiMode
                     ? 'Wi-Fi TCP (Port 9100) • 300 DPI${isTwoColor ? " 2-Color Red/Black" : " Continuous Roll"}'
                     : (_isUsbMode
-                        ? '$_platformLabel USB Bulk (${_isAndroid ? "UsbManager" : "/dev/usb/lp*"})'
+                        ? '$_platformLabel USB Bulk (${_isAndroid ? "UsbManager" : (_isMacOS ? "IOKit USB" : "/dev/usb/lp*")})'
                         : (_isPtP910Mode
                             ? 'Bluetooth RFCOMM • 360 DPI TZe'
                             : (_isQl820Mode
@@ -580,7 +613,9 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
       _statusMessage = isUsb
           ? (_isAndroid
               ? 'Scanning Android USB OTG printer devices (UsbManager 0x04f9)...'
-              : 'Scanning Linux USB printer devices (/dev/usb/lp* & lsusb)...')
+              : (_isMacOS
+                  ? 'Scanning macOS IOKit USB printer devices (0x04f9)...'
+                  : 'Scanning Linux USB printer devices (/dev/usb/lp* & lsusb)...'))
           : (isBle
               ? 'Scanning BLE printers (3000ms timeout) for RJ-4250WB...'
               : (isWifi
@@ -589,7 +624,9 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                       ? 'Scanning paired Bluetooth Classic printers for PT-P910BT...'
                       : (_isAndroid
                           ? 'Scanning paired Android Bluetooth Classic devices...'
-                          : 'Scanning Linux BlueZ devices via bluetoothctl...'))));
+                          : (_isMacOS
+                              ? 'Scanning paired macOS IOBluetooth & /dev/cu.* devices...'
+                              : 'Scanning Linux BlueZ devices via bluetoothctl...')))));
     });
 
     final PrinterDiscoveryService service = isUsb
@@ -619,14 +656,16 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
         _statusMessage = isUsb
             ? (_isAndroid
                 ? 'No USB OTG Brother printers found. You can add a simulated ${_targetModel.name} to test the full USB print flow.'
-                : 'No USB printers found at /dev/usb/lp*. You can add a simulated QL-1110NWB to test the full USB print flow.')
+                : (_isMacOS
+                    ? 'No macOS IOKit Brother USB printers found. You can add a simulated ${_targetModel.name} to test the full USB print flow.'
+                    : 'No USB printers found at /dev/usb/lp*. You can add a simulated QL-1110NWB to test the full USB print flow.'))
             : (isBle
                 ? 'No BLE printers found. Click "Add Simulated RJ-4250WB" to test the BLE + RJ4250WB-RD4inch.bin print flow.'
                 : (isWifi
                     ? 'No Wi-Fi printers discovered via broadcast. Enter a printer IP below or click "Add Simulated ${_targetModel.name}" to test the Wi-Fi TCP 9100 print flow.'
                     : (isPt
                         ? 'No paired PT-P910BT Bluetooth printers found. Click "Add Simulated PT-P910BT" to test the PT.W36 Bluetooth print flow.'
-                        : (_isAndroid
+                        : (_isAndroid || _isMacOS
                             ? 'No paired Bluetooth Classic printers found. You can add a simulated ${_targetModel.name} to test the full print flow.'
                             : 'No Bluetooth devices found via bluetoothctl. You can add a simulated QL-1110NWB to test the full print flow.'))));
       }
@@ -717,7 +756,9 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
     if (_isUsbMode) {
       simulated = DiscoveredPrinter(
         modelName: '$modelName (Simulated $platform USB)',
-        identifier: _isAndroid ? '/dev/bus/usb/001/002' : '/dev/usb/lp0',
+        identifier: _isAndroid
+            ? '/dev/bus/usb/001/002'
+            : (_isMacOS ? 'iokit://0x04f9:0x20a8' : '/dev/usb/lp0'),
         portType: PrinterPortType.usb,
         metadata: <String, dynamic>{
           'simulated': true,
@@ -880,6 +921,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
     SimulatedRj4250BleGattDelegate? simBleDelegate;
     LinuxRfcommEndpointDelegate? linuxRfcommDelegate;
     AndroidRfcommEndpointDelegate? androidRfcommDelegate;
+    MacosRfcommEndpointDelegate? macosRfcommDelegate;
 
     if (selected.portType == PrinterPortType.ble) {
       // Legacy equivalent:
@@ -895,6 +937,8 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
         bleDelegate = simBleDelegate;
       } else if (_isAndroid) {
         bleDelegate = AndroidBleGattDeviceDelegate.fromDiscovered(selected);
+      } else if (_isMacOS) {
+        bleDelegate = MacosBleGattDeviceDelegate.fromDiscovered(selected);
       } else {
         bleDelegate = LinuxBleGattDeviceDelegate.fromDiscovered(selected);
       }
@@ -953,13 +997,21 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
       transport = UsbPrinterTransport(
         device: _isAndroid
             ? AndroidUsbDeviceDelegate.fromDiscovered(selected)
-            : LinuxUsbDeviceDelegate.fromDiscovered(selected),
+            : (_isMacOS
+                ? MacosUsbDeviceDelegate.fromDiscovered(selected)
+                : LinuxUsbDeviceDelegate.fromDiscovered(selected)),
       );
     } else if (_isAndroid) {
       androidRfcommDelegate =
           AndroidRfcommEndpointDelegate.fromDiscovered(selected);
       transport = SerialStreamPrinterTransport(
         endpoint: androidRfcommDelegate,
+      );
+    } else if (_isMacOS) {
+      macosRfcommDelegate =
+          MacosRfcommEndpointDelegate.fromDiscovered(selected);
+      transport = SerialStreamPrinterTransport(
+        endpoint: macosRfcommDelegate,
       );
     } else {
       linuxRfcommDelegate = LinuxRfcommEndpointDelegate(
@@ -1077,7 +1129,9 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                                   ? ' on RFCOMM channel ${linuxRfcommDelegate.activeChannel}'
                                   : (androidRfcommDelegate != null
                                       ? ' on Android RFCOMM channel ${androidRfcommDelegate.activeChannel}'
-                                      : ''))))));
+                                      : (macosRfcommDelegate != null
+                                          ? ' on macOS RFCOMM channel ${macosRfcommDelegate.activeChannel}'
+                                          : '')))))));
           _statusMessage =
               'Print succeeded on ${selected.modelName} ($_modeLabel)! Transmitted ${result.bytesTransmitted} bytes$transportExtra '
               '(States: ${result.stateHistory.map((s) => s.name).join(" -> ")}).';
