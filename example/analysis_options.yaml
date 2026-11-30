@@ -14,6 +14,7 @@ analyzer:
     - web/**
     - android/**
     - macos/**
+    - ios/**
 include: package:flutter_lints/flutter.yaml
 
 linter:
