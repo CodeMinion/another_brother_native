@@ -93,12 +93,35 @@ class WindowsRfcommEndpointDelegate implements StreamEndpointDelegate {
 
 class WindowsUsbDeviceDelegate implements UsbBulkDeviceDelegate {
   final String devicePath;
+  final Uint8List? fallbackReadyStatus;
 
-  WindowsUsbDeviceDelegate({required this.devicePath});
+  WindowsUsbDeviceDelegate({
+    required this.devicePath,
+    this.fallbackReadyStatus,
+  });
 
-  factory WindowsUsbDeviceDelegate.fromDiscovered(DiscoveredPrinter printer) {
-    return WindowsUsbDeviceDelegate(devicePath: printer.identifier);
+  factory WindowsUsbDeviceDelegate.fromDiscovered(
+    DiscoveredPrinter printer, {
+    Uint8List? fallbackReadyStatus,
+  }) {
+    return WindowsUsbDeviceDelegate(
+      devicePath: printer.identifier,
+      fallbackReadyStatus: fallbackReadyStatus,
+    );
   }
+
+  static List<String> candidateDevicePaths(String rawPath) => <String>[rawPath];
+
+  static Uint8List buildIppGetPrinterAttributesRequest() => Uint8List(0);
+
+  static Uint8List buildIppPrintJobRequest(Uint8List payload) => payload;
+
+  static Uint8List parseIppResponseToBrotherStatus(
+    Uint8List httpAndIppBytes, {
+    Uint8List? baseTemplate,
+    int? productId,
+  }) =>
+      baseTemplate ?? Uint8List(32);
 
   @override
   bool get isOpen => false;

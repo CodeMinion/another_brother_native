@@ -468,6 +468,8 @@ class WindowsUsbDiscoveryService implements PrinterDiscoveryService {
       final vidHex = vid.toRadixString(16).padLeft(4, '0');
       final pidHex = pid.toRadixString(16).padLeft(4, '0');
       final serial = (dev['serialNumber']?.toString() ?? '').trim();
+      final interfaceSuffix =
+          (dev['interfaceSuffix']?.toString() ?? '').trim();
       final rawName = (dev['deviceName']?.toString() ?? '').trim();
       final id = rawName.isNotEmpty
           ? rawName
@@ -475,6 +477,8 @@ class WindowsUsbDiscoveryService implements PrinterDiscoveryService {
               vidHex: vidHex,
               pidHex: pidHex,
               serial: serial.isNotEmpty ? serial : '0000',
+              interfaceSuffix:
+                  interfaceSuffix.isNotEmpty ? interfaceSuffix : null,
             );
       if (!seenPaths.add(id.toLowerCase())) continue;
 
@@ -494,77 +498,176 @@ class WindowsUsbDiscoveryService implements PrinterDiscoveryService {
           'vendorIdInt': vid,
           'productIdInt': pid,
           if (serial.isNotEmpty) 'serial': serial,
+          if (interfaceSuffix.isNotEmpty) 'interfaceSuffix': interfaceSuffix,
           'platform': 'windows',
         },
       );
     }
   }
 
-  /// Constructs a Windows `usbprint.sys` symbolic device path (`\\?\usb#vid_04f9&pid_xxxx#...#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}`).
+  /// Constructs a Windows `usbprint.sys` symbolic device path
+  /// (`\\?\usb#vid_04f9&pid_xxxx[&mi_00]#...#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}`).
   static String buildUsbPrintSymbolicLink({
     required String vidHex,
     required String pidHex,
     required String serial,
+    String? interfaceSuffix,
   }) {
     final cleanSerial = serial.replaceAll('\\', '#').replaceAll('/', '#');
+    final rawMi = (interfaceSuffix ?? '').trim().toLowerCase();
+    final cleanMi = rawMi.isEmpty
+        ? ''
+        : (rawMi.startsWith('&') ? rawMi : '&$rawMi');
     return r'\\?\usb#vid_'
-        '${vidHex.toLowerCase()}&pid_${pidHex.toLowerCase()}#$cleanSerial#$usbPrintInterfaceGuid';
+        '${vidHex.toLowerCase()}&pid_${pidHex.toLowerCase()}$cleanMi#$cleanSerial#$usbPrintInterfaceGuid';
   }
 
-  /// Queries Windows Plug-and-Play (`pnputil /enum-devices /connected`) for connected
-  /// Brother USB devices (`USB\VID_04F9&PID_XXXX\SERIAL`).
-  static Future<List<Map<String, dynamic>>> listWindowsBrotherUsbDevices({
-    Duration timeout = const Duration(seconds: 2),
-  }) async {
+  /// Parses `pnputil /enum-devices` output (with or without `/interfaces`) and
+  /// extracts connected Brother `usbprint.sys` printer interfaces.
+  ///
+  /// Filters out non-printer USB composite parent containers (`usb.inf` /
+  /// `USB Composite Device`) and driverless vendor interfaces (`Status: Problem`)
+  /// while preserving composite interface suffixes (`&MI_00`) required by
+  /// `CreateFileW` on Windows `usbprint.sys`.
+  static List<Map<String, dynamic>> parseWindowsPnpUsbOutput(String rawOutput) {
     final results = <Map<String, dynamic>>[];
-    if (!Platform.isWindows) return results;
+    if (rawOutput.trim().isEmpty) return results;
 
-    try {
-      final res = await Process.run(
-        'pnputil',
-        const <String>['/enum-devices', '/connected'],
-      ).timeout(timeout);
-      if (res.exitCode != 0) return results;
+    final blocks = rawOutput.contains('Instance ID:')
+        ? rawOutput.split(RegExp(r'(?=Instance ID:)', caseSensitive: false))
+        : rawOutput.split(RegExp(r'\r?\n\r?\n'));
 
-      final blocks = res.stdout.toString().split(RegExp(r'\r?\n\r?\n'));
-      final instanceRegex = RegExp(
-        r'Instance ID:\s*USB\\VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})(?:&MI_\d+)?\\([^\r\n]+)',
-        caseSensitive: false,
-      );
-      final descRegex = RegExp(r'Device Description:\s*([^\r\n]+)');
+    final instanceRegex = RegExp(
+      r'Instance ID:\s*USB\\VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})(&MI_[0-9A-Fa-f]+)?\\([^\r\n]+)',
+      caseSensitive: false,
+    );
+    final descRegex = RegExp(
+      r'Device Description:\s*([^\r\n]+)',
+      caseSensitive: false,
+    );
+    final statusRegex = RegExp(
+      r'Status:\s*([^\r\n]+)',
+      caseSensitive: false,
+    );
+    final driverRegex = RegExp(
+      r'Driver Name:\s*([^\r\n]+)',
+      caseSensitive: false,
+    );
+    final interfacePathRegex = RegExp(
+      r'Interface Path:\s*([^\r\n]+)',
+      caseSensitive: false,
+    );
 
-      for (final block in blocks) {
-        final instMatch = instanceRegex.firstMatch(block);
-        if (instMatch == null) continue;
-        final vidHex = instMatch.group(1)!.toLowerCase();
-        final pidHex = instMatch.group(2)!.toLowerCase();
-        final serial = instMatch.group(3)!.trim();
-        final vid = int.tryParse(vidHex, radix: 16) ?? 0;
-        if (vid != UsbBulkDeviceDelegate.brotherVendorId) continue;
+    final candidates = <Map<String, dynamic>>[];
 
-        final pid = int.tryParse(pidHex, radix: 16) ?? 0;
-        final descMatch = descRegex.firstMatch(block);
-        final rawDesc = descMatch?.group(1)?.trim() ?? '';
-        final cleanDesc = rawDesc
-            .replaceFirst(
-              RegExp(r'^Brother\s+', caseSensitive: false),
-              '',
-            )
-            .trim();
+    for (final block in blocks) {
+      final instMatch = instanceRegex.firstMatch(block);
+      if (instMatch == null) continue;
+      final vidHex = instMatch.group(1)!.toLowerCase();
+      final pidHex = instMatch.group(2)!.toLowerCase();
+      final miSuffix = (instMatch.group(3) ?? '').trim();
+      final serial = instMatch.group(4)!.trim();
+      final vid = int.tryParse(vidHex, radix: 16) ?? 0;
+      if (vid != UsbBulkDeviceDelegate.brotherVendorId) continue;
 
-        results.add(<String, dynamic>{
-          'deviceName': buildUsbPrintSymbolicLink(
-            vidHex: vidHex,
-            pidHex: pidHex,
-            serial: serial,
-          ),
-          'vendorId': vid,
-          'productId': pid,
-          'productName': cleanDesc.isNotEmpty ? cleanDesc : rawDesc,
-          'serialNumber': serial,
-        });
+      final status = statusRegex.firstMatch(block)?.group(1)?.trim() ?? '';
+      final statusLower = status.toLowerCase();
+      if (statusLower.startsWith('problem') ||
+          statusLower.startsWith('stopped') ||
+          statusLower.startsWith('disconnected') ||
+          statusLower.startsWith('disabled')) {
+        continue;
       }
-    } catch (_) {}
+
+      final driver = driverRegex.firstMatch(block)?.group(1)?.trim() ?? '';
+      final driverLower = driver.toLowerCase();
+      final rawDesc = descRegex.firstMatch(block)?.group(1)?.trim() ?? '';
+      final rawDescLower = rawDesc.toLowerCase();
+
+      // Skip the USB Composite Parent container (usb.inf / usbccgp) which only
+      // exposes GUID_DEVINTERFACE_USB_DEVICE ({a5dcbf10-...}) and not usbprint.sys.
+      final isCompositeContainer = driverLower == 'usb.inf' ||
+          rawDescLower == 'usb composite device';
+
+      String? usbPrintInterfacePath;
+      for (final m in interfacePathRegex.allMatches(block)) {
+        final p = m.group(1)!.trim();
+        if (p.toLowerCase().contains(usbPrintInterfaceGuid)) {
+          usbPrintInterfacePath = p;
+          break;
+        }
+      }
+
+      final isUsbPrintDriver = driverLower == 'usbprint.inf' ||
+          usbPrintInterfacePath != null;
+
+      final pid = int.tryParse(pidHex, radix: 16) ?? 0;
+      final cleanDesc = rawDesc
+          .replaceFirst(
+            RegExp(r'^Brother\s+', caseSensitive: false),
+            '',
+          )
+          .trim();
+
+      candidates.add(<String, dynamic>{
+        'deviceName': usbPrintInterfacePath ??
+            buildUsbPrintSymbolicLink(
+              vidHex: vidHex,
+              pidHex: pidHex,
+              serial: serial,
+              interfaceSuffix: miSuffix.isNotEmpty ? miSuffix : null,
+            ),
+        'vendorId': vid,
+        'productId': pid,
+        'productName': cleanDesc.isNotEmpty ? cleanDesc : rawDesc,
+        'serialNumber': serial,
+        if (miSuffix.isNotEmpty) 'interfaceSuffix': miSuffix.toLowerCase(),
+        '_isCompositeContainer': isCompositeContainer,
+        '_isUsbPrintDriver': isUsbPrintDriver,
+      });
+    }
+
+    // Prefer actual usbprint.inf / GUID_DEVINTERFACE_USBPRINT interfaces over
+    // generic USB composite parent containers.
+    final hasUsbPrintCandidate =
+        candidates.any((c) => c['_isUsbPrintDriver'] == true);
+    for (final c in candidates) {
+      if (hasUsbPrintCandidate && c['_isCompositeContainer'] == true) {
+        continue;
+      }
+      if (c['_isCompositeContainer'] == true && candidates.length > 1) {
+        continue;
+      }
+      final entry = Map<String, dynamic>.of(c)
+        ..remove('_isCompositeContainer')
+        ..remove('_isUsbPrintDriver');
+      results.add(entry);
+    }
+
     return results;
+  }
+
+  /// Queries Windows Plug-and-Play (`pnputil /enum-devices /connected /class USB /interfaces`)
+  /// for connected Brother USB printer interfaces (`USB\VID_04F9&PID_XXXX[&MI_00]\SERIAL`).
+  static Future<List<Map<String, dynamic>>> listWindowsBrotherUsbDevices({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (!Platform.isWindows) return <Map<String, dynamic>>[];
+
+    for (final args in const <List<String>>[
+      <String>['/enum-devices', '/connected', '/class', 'USB', '/interfaces'],
+      <String>['/enum-devices', '/connected', '/interfaces'],
+      <String>['/enum-devices', '/connected'],
+    ]) {
+      try {
+        final res = await Process.run('pnputil', args).timeout(timeout);
+        if (res.exitCode != 0) continue;
+        final parsed = parseWindowsPnpUsbOutput(res.stdout.toString());
+        if (parsed.isNotEmpty) {
+          return parsed;
+        }
+      } catch (_) {}
+    }
+    return <Map<String, dynamic>>[];
   }
 }

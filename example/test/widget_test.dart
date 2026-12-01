@@ -888,6 +888,78 @@ void main() {
     expect(usbDevices.single.identifier, expectedUsbPath);
     expect(usbDevices.single.portType, PrinterPortType.usb);
 
+    // 2b. Verify composite Brother USB pnputil parsing preserves &MI_00 and filters out
+    // non-printer composite parent (usb.inf) and problem vendor (MI_01) nodes.
+    const samplePnpOutput = '''
+Instance ID:                USB\\VID_04F9&PID_20A8&MI_01\\8&22338022&0&c001
+Device Description:         QL-1110NWB
+Status:                     Problem
+
+Instance ID:                USB\\VID_04F9&PID_20A8&MI_00\\8&22338022&0&0000
+Device Description:         Brother QL-1110NWB
+Status:                     Started
+Driver Name:                usbprint.inf
+Interfaces:
+    Interface Path:         \\\\?\\USB#VID_04F9&PID_20A8&MI_00#8&22338022&0&0000#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}
+
+Instance ID:                USB\\VID_04F9&PID_20A8\\000K1Z477102
+Device Description:         USB Composite Device
+Status:                     Started
+Driver Name:                usb.inf
+''';
+    final parsedPnp =
+        WindowsUsbDiscoveryService.parseWindowsPnpUsbOutput(samplePnpOutput);
+    expect(parsedPnp, hasLength(1));
+    expect(
+      parsedPnp.single['deviceName'],
+      r'\\?\USB#VID_04F9&PID_20A8&MI_00#8&22338022&0&0000#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}',
+    );
+    expect(parsedPnp.single['productName'], 'QL-1110NWB');
+    expect(
+      WindowsUsbDeviceDelegate.candidateDevicePaths(
+        r'\\?\usb#vid_04f9&pid_20a8#8&22338022&0&0000#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}',
+      ),
+      contains(
+        r'\\?\usb#vid_04f9&pid_20a8&mi_00#8&22338022&0&0000#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}',
+      ),
+    );
+    final ippJobPacket = WindowsUsbDeviceDelegate.buildIppPrintJobRequest(
+      Uint8List.fromList(const <int>[0x1B, 0x40, 0x1A]),
+    );
+    expect(
+      String.fromCharCodes(ippJobPacket.take(64)),
+      startsWith('POST /ipp/print HTTP/1.1\r\n'),
+    );
+
+    // 2c. Verify IPP Get-Printer-Attributes status parsing overrides selected
+    // paper template with actual physical media loaded in the printer (so wrong
+    // paper selection fails with ERROR_WRONG_LABEL).
+    final wrong62mmTemplate = Uint8List(32)
+      ..[0] = 0x80
+      ..[1] = 0x20
+      ..[2] = 0x42
+      ..[3] = 0x34
+      ..[4] = 0x44 // QL-1110NWB
+      ..[10] = 62 // Selected W62 (62mm)
+      ..[11] = 0x0A;
+    final sampleIppResp = Uint8List.fromList(<int>[
+      ...'HTTP/1.1 200 OK\r\nContent-Type: application/ipp\r\n\r\n'.codeUnits,
+      0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, // IPP 2.0 OK
+      0x04, // printer-attributes-tag
+      0x44, // keyword
+      0x00, 0x0B, ...'media-ready'.codeUnits,
+      0x00, 0x14, ...'roll_current_103x0mm'.codeUnits,
+      0x03, // end-of-attributes-tag
+    ]);
+    final parsedIppStatus =
+        WindowsUsbDeviceDelegate.parseIppResponseToBrotherStatus(
+      sampleIppResp,
+      baseTemplate: wrong62mmTemplate,
+    );
+    expect(parsedIppStatus[10], 103);
+    expect(parsedIppStatus[11], 0x0A);
+    expect(parsedIppStatus[17], 0);
+
     // 3. Verify Windows RFCOMM delegate via flutter_classic_bluetooth (including multiple open/close cycles)
     for (int cycle = 0; cycle < 2; cycle++) {
       final rfcommDelegate =

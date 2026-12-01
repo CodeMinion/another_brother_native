@@ -1129,7 +1129,24 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                 : (_isMacOS
                     ? MacosUsbDeviceDelegate.fromDiscovered(selected)
                     : (_isWindows
-                        ? WindowsUsbDeviceDelegate.fromDiscovered(selected)
+                        ? WindowsUsbDeviceDelegate.fromDiscovered(
+                            selected,
+                            fallbackReadyStatus: _isRj4250Mode
+                                ? _buildRj4250ReadyStatusPacket(
+                                    paper.physicalWidthMm,
+                                  )
+                                : (_isPj773Mode
+                                    ? _buildPj773ReadyStatusPacket(
+                                        paper.physicalWidthMm,
+                                      )
+                                    : (_isQl820Mode
+                                        ? _buildQl820ReadyStatusPacket(
+                                            paper.physicalWidthMm,
+                                          )
+                                        : _buildQl1110ReadyStatusPacket(
+                                            paper.physicalWidthMm,
+                                          ))),
+                          )
                         : LinuxUsbDeviceDelegate.fromDiscovered(selected)))),
       );
     } else if (_isAndroid) {
