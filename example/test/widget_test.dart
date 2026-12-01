@@ -181,13 +181,17 @@ void main() {
     expect(find.text('PT-P910BT (Simulated Linux BT)'), findsOneWidget);
     expect(find.textContaining('MAC: 00:80:77:91:0B:AA'), findsOneWidget);
 
-    // 4. Pick QL-820NWB printer -> defaults to Bluetooth + W62RB (62mm Red/Black) tape
+    // 4. Pick QL-820NWB printer -> defaults to Bluetooth + W62RB (62mm Red/Black) tape (Bluetooth, Wi-Fi & USB only; no BLE)
     await tester.tap(find.text('QL-820NWB'));
     await tester.pump();
 
     expect(find.textContaining('Brother QL-820NWB (ID 53) — Bluetooth'), findsOneWidget);
     expect(find.textContaining('Discovered Bluetooth Devices'), findsOneWidget);
     expect(find.text('W62RB (62mm Red/Black)'), findsOneWidget);
+    expect(find.text('Bluetooth'), findsOneWidget);
+    expect(find.text('Wi-Fi'), findsOneWidget);
+    expect(find.text('USB'), findsOneWidget);
+    expect(find.text('BLE'), findsNothing);
 
     // Add a simulated QL-820NWB Bluetooth printer and verify selection
     await tester.tap(find.text('Add Simulated QL-820NWB'));

@@ -103,7 +103,6 @@ enum ExamplePrinter {
       PrinterPortType.bluetoothClassic,
       PrinterPortType.tcp,
       PrinterPortType.usb,
-      PrinterPortType.ble,
     ],
   ),
   rj4250wb(
