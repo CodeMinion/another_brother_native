@@ -1,12 +1,62 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:typed_data';
+
 import 'package:universal_io/io.dart';
 
 import '../core/model_registry.dart';
 import '../ports/printer_discovery.dart';
 import '../ports/printer_transport.dart';
 import 'tcp_printer_transport.dart';
+
+/// Optional IP hints for SNMP discovery (site-saved Brother LAN / Soft‑AP IPs).
+///
+/// Set by the app around discovery so the `/24` sweep is not the only way to
+/// find a printer that is already known on the same WLAN.
+class WifiDiscoveryHints {
+  WifiDiscoveryHints._();
+
+  static final List<String> _ips = <String>[];
+
+  static List<String> get ips => List<String>.unmodifiable(_ips);
+
+  static void set(Iterable<String> ips) {
+    _ips
+      ..clear()
+      ..addAll(
+        ips
+            .map((e) => e.trim().split(':').first)
+            .where((e) => e.isNotEmpty && InternetAddress.tryParse(e) != null),
+      );
+  }
+
+  static void clear() => _ips.clear();
+
+  static List<InternetAddress> asAddresses() {
+    final out = <InternetAddress>[];
+    for (final ip in _ips) {
+      final parsed = InternetAddress.tryParse(ip);
+      if (parsed != null && parsed.type == InternetAddressType.IPv4) {
+        out.add(parsed);
+      }
+    }
+    return out;
+  }
+}
+
+/// True for cellular / tether / VPN-ish interfaces that must not drive the LAN `/24` sweep.
+bool isNonLanSnmpInterface(String ifaceName) {
+  final n = ifaceName.toLowerCase();
+  return n.startsWith('pdp_ip') ||
+      n.startsWith('rmnet') ||
+      n.startsWith('ccmni') ||
+      n.startsWith('wwan') ||
+      n.startsWith('utun') ||
+      n.startsWith('ipsec') ||
+      n.startsWith('awdl') ||
+      n.startsWith('llw');
+}
 
 /// Pure-Dart SNMPv1 UDP (port 161) client implementing Brother's `WifiConnection.sendReceive`
 /// and `DeviceFinder` OID queries from `extracted/classes.jar`:
@@ -34,10 +84,7 @@ class BrotherSnmpClient {
     for (final oid in oids) {
       final oidBytes = _encodeOid(oid);
       final nullValue = <int>[0x05, 0x00];
-      final vbBody = <int>[
-        ..._encodeTlv(0x06, oidBytes),
-        ...nullValue,
-      ];
+      final vbBody = <int>[..._encodeTlv(0x06, oidBytes), ...nullValue];
       varbinds.addAll(_encodeTlv(0x30, vbBody));
     }
 
@@ -107,11 +154,7 @@ class BrotherSnmpClient {
         if (valTlv == null) continue;
 
         final oidStr = _decodeOid(
-          Uint8List.sublistView(
-            packet,
-            oidTlv.valueOffset,
-            oidTlv.nextOffset,
-          ),
+          Uint8List.sublistView(packet, oidTlv.valueOffset, oidTlv.nextOffset),
         );
         final valBytes = Uint8List.fromList(
           packet.sublist(valTlv.valueOffset, valTlv.nextOffset),
@@ -135,10 +178,9 @@ class BrotherSnmpClient {
 
       socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       final completer = Completer<Uint8List?>();
-      final reqPacket = encodeGetRequest(
-        const <String>[statusOid],
-        requestId: DateTime.now().millisecondsSinceEpoch & 0x7FFFFFFF,
-      );
+      final reqPacket = encodeGetRequest(const <String>[
+        statusOid,
+      ], requestId: DateTime.now().millisecondsSinceEpoch & 0x7FFFFFFF);
 
       socket.listen((RawSocketEvent event) {
         if (event == RawSocketEvent.read) {
@@ -267,9 +309,12 @@ class BrotherSnmpClient {
 /// - Brother Serial Number (`1.3.6.1.4.1.2435.2.3.9.4.2.1.5.5.1.0`)
 /// - Node Name (`1.3.6.1.4.1.1240.2.3.4.1.1.0`)
 class WifiDiscoveryService implements PrinterDiscoveryService {
+  static const String _softApGateway = '192.168.118.1';
+  static const String _softApPrefix = '192.168.118.';
+
   @override
   Stream<DiscoveredPrinter> discover({
-    Duration timeout = const Duration(seconds: 2),
+    Duration timeout = const Duration(seconds: 8),
   }) async* {
     final seenIps = <String>{};
 
@@ -279,99 +324,182 @@ class WifiDiscoveryService implements PrinterDiscoveryService {
     try {
       socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       socket.broadcastEnabled = true;
+      developer.log(
+        'SNMP discover start timeout=${timeout.inMilliseconds}ms',
+        name: 'BrotherNet',
+      );
 
       final fieldsByIp = <String, Map<String, String>>{};
-      socket.listen((RawSocketEvent event) {
-        if (event != RawSocketEvent.read) return;
-        final dg = socket?.receive();
-        if (dg == null) return;
-        final ip = dg.address.address;
-        final map = BrotherSnmpClient.decodeGetResponse(dg.data);
-        if (map.isEmpty) return;
+      socket.listen(
+        (RawSocketEvent event) {
+          if (event != RawSocketEvent.read) return;
+          final dg = socket?.receive();
+          if (dg == null) return;
+          final ip = dg.address.address;
+          final map = BrotherSnmpClient.decodeGetResponse(dg.data);
+          if (map.isEmpty) return;
 
-        final info = fieldsByIp.putIfAbsent(ip, () => <String, String>{});
+          final info = fieldsByIp.putIfAbsent(ip, () => <String, String>{});
 
-        final rawModel = _decodeAscii(map[BrotherSnmpClient.modelOid]);
-        if (rawModel.isNotEmpty) {
-          info['model'] = rawModel;
-        }
+          final rawModel = _decodeAscii(map[BrotherSnmpClient.modelOid]);
+          if (rawModel.isNotEmpty) {
+            info['model'] = rawModel;
+          }
 
-        final sysDescr = _decodeAscii(map[BrotherSnmpClient.sysDescrOid]);
-        if (sysDescr.toUpperCase().contains('BROTHER') ||
-            sysDescr.toUpperCase().contains('QL-') ||
-            sysDescr.toUpperCase().contains('RJ-') ||
-            sysDescr.toUpperCase().contains('PJ-') ||
-            sysDescr.toUpperCase().contains('PT-')) {
-          info.putIfAbsent('model', () => sysDescr);
-        }
+          final sysDescr = _decodeAscii(map[BrotherSnmpClient.sysDescrOid]);
+          final sysUpper = sysDescr.toUpperCase();
+          if (sysUpper.contains('BROTHER') ||
+              sysUpper.contains('QL-') ||
+              sysUpper.contains('RJ-') ||
+              sysUpper.contains('PJ-') ||
+              sysUpper.contains('PT-')) {
+            info.putIfAbsent('model', () => sysDescr);
+          }
 
-        final statusBytes = map[BrotherSnmpClient.statusOid];
-        if (statusBytes != null &&
-            statusBytes.length >= 32 &&
-            statusBytes[0] == 0x80 &&
-            statusBytes[1] == 0x20 &&
-            statusBytes[2] == 0x42) {
-          final detectedId = ModelRegistry.detectModelFromPacket(statusBytes);
-          if (detectedId != ModelRegistry.fallbackModelId) {
-            final detectedModel = ModelRegistry.byId(detectedId);
-            info.putIfAbsent('model', () => detectedModel.name);
+          final statusBytes = map[BrotherSnmpClient.statusOid];
+          if (statusBytes != null &&
+              statusBytes.length >= 32 &&
+              statusBytes[0] == 0x80 &&
+              statusBytes[1] == 0x20 &&
+              statusBytes[2] == 0x42) {
+            final detectedId = ModelRegistry.detectModelFromPacket(statusBytes);
+            if (detectedId != ModelRegistry.fallbackModelId) {
+              final detectedModel = ModelRegistry.byId(detectedId);
+              info.putIfAbsent('model', () => detectedModel.name);
+            }
+          }
+
+          final serial = _decodeAscii(map[BrotherSnmpClient.serialOid]);
+          if (serial.isNotEmpty) {
+            info['serial'] = serial;
+          }
+
+          final nodeName = _decodeAscii(map[BrotherSnmpClient.nodeNameOid]);
+          if (nodeName.isNotEmpty) {
+            info['nodeName'] = nodeName;
+          }
+
+          final macBytes = map[BrotherSnmpClient.macOid];
+          if (macBytes != null && macBytes.length == 6) {
+            info['mac'] = macBytes
+                .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+                .join(':');
+          }
+        },
+        onError: (Object e, StackTrace st) {
+          if (_isUdpRouteNoise(e)) {
+            developer.log(
+              'SNMP socket noise (ignored): $e',
+              name: 'BrotherNet',
+            );
+            return;
+          }
+          developer.log(
+            'SNMP socket error: $e',
+            name: 'BrotherNet',
+            error: e,
+            stackTrace: st,
+          );
+        },
+        cancelOnError: false,
+      );
+
+      final modelPkt = BrotherSnmpClient.encodeGetRequest(const <String>[
+        BrotherSnmpClient.modelOid,
+      ], requestId: 1);
+      final statusPkt = BrotherSnmpClient.encodeGetRequest(const <String>[
+        BrotherSnmpClient.statusOid,
+      ], requestId: 2);
+      final serialPkt = BrotherSnmpClient.encodeGetRequest(const <String>[
+        BrotherSnmpClient.serialOid,
+      ], requestId: 3);
+      final nodePkt = BrotherSnmpClient.encodeGetRequest(const <String>[
+        BrotherSnmpClient.nodeNameOid,
+      ], requestId: 4);
+      final macPkt = BrotherSnmpClient.encodeGetRequest(const <String>[
+        BrotherSnmpClient.macOid,
+      ], requestId: 5);
+      final allPkts = <Uint8List>[
+        modelPkt,
+        statusPkt,
+        serialPkt,
+        nodePkt,
+        macPkt,
+      ];
+
+      final collected = await collectSnmpTargets();
+      final primary = <String, InternetAddress>{
+        for (final addr in collected.primaryTargets) addr.address: addr,
+      };
+      final sweep = <String, InternetAddress>{
+        for (final addr in collected.subnetSweepTargets) addr.address: addr,
+      };
+      for (final hint in WifiDiscoveryHints.asAddresses()) {
+        primary[hint.address] = hint;
+        sweep.remove(hint.address);
+      }
+      final primaryTargets = primary.values.toList();
+      final subnetSweepTargets = sweep.values.toList();
+      developer.log(
+        'SNMP targets primary=${primaryTargets.length} '
+        'sweep=${subnetSweepTargets.length} '
+        'hints=${WifiDiscoveryHints.ips}',
+        name: 'BrotherNet',
+      );
+
+      var routeFailures = 0;
+      var consecutiveRouteFailures = 0;
+      const maxConsecutiveRouteFailures = 32;
+
+      bool safeUdpSend(InternetAddress target) {
+        var anyOk = false;
+        for (final pkt in allPkts) {
+          try {
+            socket!.send(pkt, target, BrotherSnmpClient.snmpPort);
+            anyOk = true;
+          } on SocketException catch (e) {
+            routeFailures++;
+            if (!_isUdpRouteNoise(e)) {
+              developer.log('SNMP send $target failed: $e', name: 'BrotherNet');
+            }
+          } catch (e) {
+            routeFailures++;
+            developer.log('SNMP send $target failed: $e', name: 'BrotherNet');
           }
         }
-
-        final serial = _decodeAscii(map[BrotherSnmpClient.serialOid]);
-        if (serial.isNotEmpty) {
-          info['serial'] = serial;
-        }
-
-        final nodeName = _decodeAscii(map[BrotherSnmpClient.nodeNameOid]);
-        if (nodeName.isNotEmpty) {
-          info['nodeName'] = nodeName;
-        }
-
-        final macBytes = map[BrotherSnmpClient.macOid];
-        if (macBytes != null && macBytes.length == 6) {
-          info['mac'] = macBytes
-              .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-              .join(':');
-        }
-      });
-
-      final modelPkt = BrotherSnmpClient.encodeGetRequest(
-        const <String>[BrotherSnmpClient.modelOid],
-        requestId: 1,
-      );
-      final statusPkt = BrotherSnmpClient.encodeGetRequest(
-        const <String>[BrotherSnmpClient.statusOid],
-        requestId: 2,
-      );
-      final serialPkt = BrotherSnmpClient.encodeGetRequest(
-        const <String>[BrotherSnmpClient.serialOid],
-        requestId: 3,
-      );
-      final nodePkt = BrotherSnmpClient.encodeGetRequest(
-        const <String>[BrotherSnmpClient.nodeNameOid],
-        requestId: 4,
-      );
-
-      final targets = await collectSnmpTargets();
-      for (final target in targets.primaryTargets) {
-        for (final pkt in <Uint8List>[modelPkt, statusPkt, serialPkt, nodePkt]) {
-          try {
-            socket.send(pkt, target, BrotherSnmpClient.snmpPort);
-          } catch (_) {}
-        }
-      }
-      // Also sweep unicast IPs on active physical /24 LAN interfaces in case
-      // the Wi-Fi router filters UDP broadcast packets.
-      for (final target in targets.subnetSweepTargets) {
-        try {
-          socket.send(modelPkt, target, BrotherSnmpClient.snmpPort);
-          socket.send(statusPkt, target, BrotherSnmpClient.snmpPort);
-        } catch (_) {}
+        return anyOk;
       }
 
-      final waitMs = timeout.inMilliseconds.clamp(500, 3000);
+      for (final target in primaryTargets) {
+        safeUdpSend(target);
+        consecutiveRouteFailures = 0;
+      }
+
+      // Unicast sweep also asks serial/node/mac — office APs often drop broadcast.
+      for (final target in subnetSweepTargets) {
+        if (consecutiveRouteFailures >= maxConsecutiveRouteFailures) {
+          developer.log(
+            'SNMP sweep aborted after $consecutiveRouteFailures consecutive '
+            'no-route sends (total routeFailures=$routeFailures)',
+            name: 'BrotherNet',
+          );
+          break;
+        }
+        if (safeUdpSend(target)) {
+          consecutiveRouteFailures = 0;
+        } else {
+          consecutiveRouteFailures++;
+        }
+      }
+
+      final waitMs = timeout.inMilliseconds.clamp(2000, 12000);
       await Future<void>.delayed(Duration(milliseconds: waitMs));
+
+      developer.log(
+        'SNMP replies from ${fieldsByIp.length} host(s) '
+        '(routeFailures=$routeFailures)',
+        name: 'BrotherNet',
+      );
 
       for (final entry in fieldsByIp.entries) {
         final ip = entry.key;
@@ -379,7 +507,10 @@ class WifiDiscoveryService implements PrinterDiscoveryService {
         final rawModel = info['model'] ?? '';
         final serial = info['serial'] ?? '';
         final nodeName = info['nodeName'] ?? '';
-        final macStr = info['mac'];
+        var macStr = info['mac'] ?? '';
+        if (macStr.isEmpty) {
+          macStr = _macFromBrotherNodeName(nodeName);
+        }
         if (rawModel.isEmpty && serial.isEmpty && nodeName.isEmpty) continue;
 
         final cleanModel = rawModel
@@ -391,6 +522,12 @@ class WifiDiscoveryService implements PrinterDiscoveryService {
             ? cleanModel
             : (nodeName.isNotEmpty ? nodeName : 'Brother Wi-Fi Printer ($ip)');
 
+        developer.log(
+          'SNMP hit ip=$ip model=$displayModel node=$nodeName '
+          'serial=$serial mac=$macStr',
+          name: 'BrotherNet',
+        );
+
         if (seenIps.add(ip)) {
           yield DiscoveredPrinter(
             modelName: displayModel,
@@ -401,31 +538,40 @@ class WifiDiscoveryService implements PrinterDiscoveryService {
               'port': 9100,
               if (serial.isNotEmpty) 'serialNumber': serial,
               if (nodeName.isNotEmpty) 'nodeName': nodeName,
-              'macAddress': ?macStr,
+              if (macStr.isNotEmpty) 'macAddress': macStr,
             },
           );
         }
       }
-    } catch (_) {
-      // Ignore if UDP socket bind/broadcast is restricted.
+    } catch (e, st) {
+      developer.log(
+        'SNMP discover failed: $e',
+        name: 'BrotherNet',
+        error: e,
+        stackTrace: st,
+      );
     } finally {
       socket?.close();
     }
   }
 
   /// Collects primary broadcast/direct SNMP targets and `/24` subnet unicast targets
-  /// from active IPv4 network interfaces (`NetworkInterface.list`).
+  /// from active IPv4 LAN interfaces (`NetworkInterface.list`).
+  ///
+  /// Skips cellular / VPN interfaces. Soft‑AP gateway `192.168.118.1` is only
+  /// added when the phone already has an address on that subnet.
   Future<
-      ({
-        List<InternetAddress> primaryTargets,
-        List<InternetAddress> subnetSweepTargets,
-      })> collectSnmpTargets() async {
+    ({
+      List<InternetAddress> primaryTargets,
+      List<InternetAddress> subnetSweepTargets,
+    })
+  >
+  collectSnmpTargets() async {
     final primary = <String, InternetAddress>{
       '255.255.255.255': InternetAddress('255.255.255.255'),
-      // Default Brother Wireless Direct printer IP
-      '192.168.118.1': InternetAddress('192.168.118.1'),
     };
     final sweep = <String, InternetAddress>{};
+    var onSoftApSubnet = false;
 
     try {
       final interfaces = await NetworkInterface.list(
@@ -434,11 +580,16 @@ class WifiDiscoveryService implements PrinterDiscoveryService {
       );
       for (final iface in interfaces) {
         final ifName = iface.name.toLowerCase();
-        final isVirtualBridge = ifName.startsWith('docker') ||
+        if (isNonLanSnmpInterface(iface.name)) continue;
+        final isVirtualBridge =
+            ifName.startsWith('docker') ||
             ifName.startsWith('br-') ||
             ifName.startsWith('veth') ||
             ifName.startsWith('virbr');
         for (final addr in iface.addresses) {
+          if (addr.address.startsWith(_softApPrefix)) {
+            onSoftApSubnet = true;
+          }
           final octets = addr.address.split('.');
           if (octets.length == 4) {
             final prefix = '${octets[0]}.${octets[1]}.${octets[2]}';
@@ -461,10 +612,33 @@ class WifiDiscoveryService implements PrinterDiscoveryService {
       }
     } catch (_) {}
 
+    if (onSoftApSubnet) {
+      primary[_softApGateway] = InternetAddress(_softApGateway);
+      sweep.remove(_softApGateway);
+    }
+
     return (
       primaryTargets: primary.values.toList(),
       subnetSweepTargets: sweep.values.toList(),
     );
+  }
+
+  static String _macFromBrotherNodeName(String nodeName) {
+    final upper = nodeName.trim().toUpperCase();
+    final match = RegExp(r'BRW([0-9A-F]{12})').firstMatch(upper);
+    if (match == null) return '';
+    final hex = match.group(1)!;
+    return List.generate(6, (i) => hex.substring(i * 2, i * 2 + 2)).join(':');
+  }
+
+  static bool _isUdpRouteNoise(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('no route to host') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('errno = 65') ||
+        msg.contains('errno = 51') ||
+        msg.contains('errno = 101') ||
+        msg.contains('errno = 113');
   }
 
   static String _decodeAscii(Uint8List? bytes) {
@@ -498,10 +672,10 @@ class WifiPrinterTransport implements PrinterTransport {
     required this.fallbackReadyStatus,
     Duration connectTimeout = const Duration(seconds: 5),
   }) : _tcpTransport = TcpPrinterTransport(
-          host: host,
-          port: port,
-          timeout: connectTimeout,
-        );
+         host: host,
+         port: port,
+         timeout: connectTimeout,
+       );
 
   @override
   bool get isConnected => _tcpTransport.isConnected;
@@ -536,7 +710,8 @@ class WifiPrinterTransport implements PrinterTransport {
     // In Brother's native SDK, WifiConnection.receive() never reads from TCP port 9100;
     // instead, PrintStatusManager::getStatus queries SNMP OID 1.3.6.1.4.1.2435.3.3.9.1.6.1.0
     // on UDP port 161 for the 32-byte printer status packet.
-    final isStatusInquiry = data.length == 3 &&
+    final isStatusInquiry =
+        data.length == 3 &&
         data[0] == 0x1B &&
         data[1] == 0x69 &&
         data[2] == 0x53;
@@ -594,4 +769,3 @@ class WifiPrinterTransport implements PrinterTransport {
     );
   }
 }
-

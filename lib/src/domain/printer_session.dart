@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
+
 import 'package:universal_io/io.dart';
+
 import '../adapters/snmp_printer_client.dart';
 import '../core/custom_paper.dart';
 import '../core/model_registry.dart';
@@ -263,9 +265,7 @@ class PrinterSession {
         // in case the printer's command parser was stalled by a previous job error.
         final resetBuilder = BytesBuilder(copy: false)
           ..add(
-            CommandCreator.createInvalidatePreamble(
-              length: spec.initZeroBytes,
-            ),
+            CommandCreator.createInvalidatePreamble(length: spec.initZeroBytes),
           )
           ..add(CommandCreator.initCommand)
           ..add(CommandCreator.requestStatusCommand);
@@ -281,13 +281,15 @@ class PrinterSession {
       // If we read a stale asynchronous notification packet (Print completed 0x01
       // or Phase change 0x05/0x06) left in the transport buffer from an earlier job,
       // check whether the fresh `statusType == 0x00` reply to `ESC i S` is right behind it.
-      for (int drainIdx = 0;
-          drainIdx < 3 &&
-              parsed.isReady &&
-              (parsed.statusType == 0x01 ||
-                  parsed.statusType == 0x05 ||
-                  parsed.statusType == 0x06);
-          drainIdx++) {
+      for (
+        int drainIdx = 0;
+        drainIdx < 3 &&
+            parsed.isReady &&
+            (parsed.statusType == 0x01 ||
+                parsed.statusType == 0x05 ||
+                parsed.statusType == 0x06);
+        drainIdx++
+      ) {
         try {
           final nextRaw = await transport.readExact(
             32,
@@ -345,12 +347,12 @@ class PrinterSession {
     final kindStr = (mediaType == 0x11)
         ? '2:1 heat-shrink tube'
         : ((mediaType == 0x17)
-            ? '3:1 heat-shrink tube'
-            : ((mediaType == 0x13 || mediaType == 0x16)
-                ? 'FLe flexible ID label'
-                : (lengthMm > 0
-                    ? '${widthMm}x${lengthMm}mm die-cut label'
-                    : '${widthMm}mm${isTwoColor ? " 2-color Red/Black" : ""} continuous roll')));
+              ? '3:1 heat-shrink tube'
+              : ((mediaType == 0x13 || mediaType == 0x16)
+                    ? 'FLe flexible ID label'
+                    : (lengthMm > 0
+                          ? '${widthMm}x${lengthMm}mm die-cut label'
+                          : '${widthMm}mm${isTwoColor ? " 2-color Red/Black" : ""} continuous roll')));
     if (matchedProfile != null) {
       return '${matchedProfile.paperName} ($kindStr)';
     }
@@ -371,10 +373,7 @@ class PrinterSession {
     //    if any hardware error flag is set in Bytes 7..9 (or notification/phase),
     //    `getErrorInfo` takes precedence.
     if (!status.isReady) {
-      return (
-        errorCode: status.errorCode,
-        errorMessage: status.errorMessage,
-      );
+      return (errorCode: status.errorCode, errorMessage: status.errorMessage);
     }
 
     // 2. `PrintStatusManager::checkPrinter` (`0x001e9d10`):
@@ -461,9 +460,11 @@ class PrinterSession {
 
     //      3d. Compare loaded media width, length, type, and 2-color flag against selected `PaperProfile`
     //          (`checkPaper` lines 440-450):
-    final widthMatches = status.mediaWidthMm == paper.escIzWidthMm ||
+    final widthMatches =
+        status.mediaWidthMm == paper.escIzWidthMm ||
         status.mediaWidthMm == paper.physicalWidthMm;
-    final lengthMatches = status.mediaLengthMm == paper.physicalLengthMm ||
+    final lengthMatches =
+        status.mediaLengthMm == paper.physicalLengthMm ||
         status.mediaLengthMm == paper.escIzLengthMm;
 
     bool typeMatches = true;
@@ -486,11 +487,13 @@ class PrinterSession {
       } else if (paper.mediaTypeByte == 0x8A || paper.mediaTypeByte == 0x8B) {
         typeMatches = false;
       } else if (paper.isDieCut) {
-        typeMatches = status.mediaType == 0x0B ||
+        typeMatches =
+            status.mediaType == 0x0B ||
             status.mediaType == 0x4B ||
             status.mediaType == 0x8B;
       } else if (paper.isRoll) {
-        typeMatches = status.mediaType == 0x0A ||
+        typeMatches =
+            status.mediaType == 0x0A ||
             status.mediaType == 0x4A ||
             status.mediaType == 0x81 ||
             status.mediaType == 0x8A ||
@@ -555,12 +558,7 @@ class PrinterSession {
     PrintSettings? settings,
   ]) async {
     final cfg = settings ?? PrintSettings(modelId: modelId);
-    return printMultiPage(
-      <Uint8List>[rgbaPixels],
-      width,
-      height,
-      cfg,
-    );
+    return printMultiPage(<Uint8List>[rgbaPixels], width, height, cfg);
   }
 
   /// Multi-page bitmap print pipeline (`printBitmapsJNI`, `0x001a71e0`).
@@ -666,7 +664,8 @@ class PrinterSession {
         }
         effectiveCustomPaperBytes = cpResult.commandBytes;
       }
-      final hasCustomPaper = effectiveCustomPaperBytes != null &&
+      final hasCustomPaper =
+          effectiveCustomPaperBytes != null &&
           effectiveCustomPaperBytes.isNotEmpty;
       final paper = _resolvePaperProfile(cfg, printerSpec);
       final isPjSeries = modelInfo.series == PrinterSeries.pj;
@@ -732,8 +731,8 @@ class PrinterSession {
         //      ESC i ! 0x00 -> ESC i z -> [ESC i K] -> ESC i M -> [ESC i A] -> ESC i d -> M
         _transitionTo(PrinterSessionState.configuringMedia);
         if (isPjSeries) {
-          final isPj700Or800 = modelInfo.name.contains('7') ||
-              modelInfo.name.contains('8');
+          final isPj700Or800 =
+              modelInfo.name.contains('7') || modelInfo.name.contains('8');
           final effectiveFeedByte =
               cfg.pjFeedModeByte ?? (paper.isRoll ? 0x01 : 0x02);
           final effectivePaperLengthDots = effectiveFeedByte == 0x00
@@ -788,7 +787,7 @@ class PrinterSession {
               CommandCreator.createAdvancedCutCommand(
                 twoColor: cfg.twoColorRedBlack,
                 halfCut: cfg.halfCut,
-                cutAtEnd: isLastPage ? cfg.cutAtEnd : false,
+                cutAtEnd: cfg.cutAtEnd,
                 specialTape: cfg.specialTape,
                 highResolution: cfg.highResolution,
               ),
@@ -808,7 +807,9 @@ class PrinterSession {
               ? (paper.isDieCut ? 0 : paper.feedMarginDots)
               : cfg.feedMarginDots;
           jobBuffer
-            ..add(CommandCreator.createMarginFeedCommand(effectiveFeedMarginDots))
+            ..add(
+              CommandCreator.createMarginFeedCommand(effectiveFeedMarginDots),
+            )
             ..add(
               CommandCreator.createCompressionModeCommand(
                 packBits:
@@ -859,7 +860,8 @@ class PrinterSession {
         if (isPj || !printerSpec.changeStatusModeSupported) {
           await transport.write(CommandCreator.requestStatusCommand);
         }
-        final deadline = DateTime.now().add(cfg.statusTimeout);
+        int completedPages = 0;
+        var deadline = DateTime.now().add(cfg.statusTimeout);
         while (true) {
           final remaining = deadline.difference(DateTime.now());
           final sliceTimeout = remaining.isNegative
@@ -892,15 +894,24 @@ class PrinterSession {
             );
           }
 
-          // `statusType == 0x01` (Print completed)
+          // `statusType == 0x01` (Print completed): wait for all pages in a multi-page job.
           if (endStatus.statusType == 0x01) {
-            break;
+            completedPages++;
+            if (completedPages >= pages.length) {
+              break;
+            }
+            deadline = DateTime.now().add(cfg.statusTimeout);
+            continue;
           }
 
           // `statusType == 0x05` / `0x06` (Phase change: 0x01 = Printing, 0x00 = Waiting to receive / Idle)
           final isPrintingPhase =
               (endStatus.statusType == 0x05 || endStatus.statusType == 0x06) &&
-                  endStatus.phaseType == 0x01;
+              endStatus.phaseType == 0x01;
+          if (isPrintingPhase) {
+            deadline = DateTime.now().add(cfg.statusTimeout);
+            continue;
+          }
           if (!isPrintingPhase &&
               endStatus.statusType == 0x00 &&
               endStatus.phaseType == 0x00) {
@@ -924,8 +935,7 @@ class PrinterSession {
       return PrintJobResult(
         isSuccess: false,
         errorCode: BrotherErrorCodes.errorTimeout,
-        errorMessage:
-            'Communication timeout waiting for printer status. If the printer Status LED is flashing red/orange, press the Feed or Power button on the printer to clear the hardware error, then try again.',
+        errorMessage: 'Communication timeout waiting for printer status. If the printer Status LED is flashing red/orange, press the Feed or Power button on the printer to clear the hardware error, then try again.',
         status: _lastStatus,
         bytesTransmitted: totalSent,
         stateHistory: stateHistory,
@@ -958,8 +968,9 @@ class PrinterSession {
     // Calculate bit offset (`*(int *)(this + 0x760)` in `preCreateRasterDataFromOneBitmap`):
     // leftMargin + paper.rightPinOffsetDots
     final printableWidth = paper.widthDots;
-    final leftMarginDots =
-        printableWidth > width ? ((printableWidth - width) ~/ 2) : 0;
+    final leftMarginDots = printableWidth > width
+        ? ((printableWidth - width) ~/ 2)
+        : 0;
     final totalBitOffset = leftMarginDots + paper.rightPinOffsetDots;
 
     if (cfg.twoColorRedBlack) {
@@ -967,10 +978,12 @@ class PrinterSession {
       for (int y = 0; y < height; y++) {
         final rowStart = y * bytesPerLine;
         final rowEnd = rowStart + bytesPerLine;
-        final rawBlack =
-            Uint8List.sublistView(planes.blackPlane, rowStart, rowEnd);
-        final rawRed =
-            Uint8List.sublistView(planes.redPlane, rowStart, rowEnd);
+        final rawBlack = Uint8List.sublistView(
+          planes.blackPlane,
+          rowStart,
+          rowEnd,
+        );
+        final rawRed = Uint8List.sublistView(planes.redPlane, rowStart, rowEnd);
         final blackLine = RasterCompressor.positionAndReversePrintHeadLine(
           rawBlack,
           printHeadBytes: printHeadBytes,
@@ -1021,15 +1034,20 @@ class PrinterSession {
       // `ESC ~ h`, `ESC ~ $` (`stripNullData`) is 0-based relative to the printable area!
       final pjLeftMarginDots = leftMarginDots + paper.rightPinOffsetDots;
       final pjTopMarginDots = paper.marginTopDots;
-      final pjPrintableLengthDots =
-          paper.lengthDots > 0 ? paper.lengthDots : (height + pjTopMarginDots);
+      final pjPrintableLengthDots = paper.lengthDots > 0
+          ? paper.lengthDots
+          : (height + pjTopMarginDots);
 
       if (cfg.useMode9 && printerSpec.mode9Supported) {
         final is300 = printerSpec.resolutionX >= 300;
-        final commandWidthBytes = is300 ? 0x0148 : 0x00DC; // 328 bytes (300 DPI) or 220 bytes (200 DPI)
+        final commandWidthBytes = is300
+            ? 0x0148
+            : 0x00DC; // 328 bytes (300 DPI) or 220 bytes (200 DPI)
         final mode9BitOffset = is300
-            ? ((paper.paperWidthDots - width) - pjLeftMarginDots)
-                .clamp(0, paper.paperWidthDots)
+            ? ((paper.paperWidthDots - width) - pjLeftMarginDots).clamp(
+                0,
+                paper.paperWidthDots,
+              )
             : pjLeftMarginDots;
         return RasterCompressor.encodeMode9Page(
           packed1Bit,
@@ -1055,7 +1073,8 @@ class PrinterSession {
       );
     }
 
-    final usePackBits = cfg.compressPackBits && printerSpec.tiffPackBitsSupported;
+    final usePackBits =
+        cfg.compressPackBits && printerSpec.tiffPackBitsSupported;
     final legacyG67 = printerSpec.graphicCommandType == 1;
 
     Uint8List? prevLine;
@@ -1276,11 +1295,9 @@ class PrinterSession {
       );
     }
     final bytes = await file.readAsBytes();
-    return TemplateManager(transport).transfer(
-      bytes,
-      fileName: filePath,
-      isPtE500: isPtE500 || modelId == 58,
-    );
+    return TemplateManager(
+      transport,
+    ).transfer(bytes, fileName: filePath, isPtE500: isPtE500 || modelId == 58);
   }
 
   /// Updates printer firmware from a `.pd3` or `.blf` file path (`updateFirm`).
@@ -1308,44 +1325,35 @@ class PrinterSession {
     FirmVerFactoryCommandType commandType = FirmVerFactoryCommandType.dc1Raster,
     Duration timeout = const Duration(seconds: 5),
   }) =>
-      FirmwareAndDeviceManager(transport).getFirmVersion(
-        commandType: commandType,
-        timeout: timeout,
-      );
+      FirmwareAndDeviceManager(transport)
+          .getFirmVersion(commandType: commandType, timeout: timeout);
 
   /// Queries the printer's installed media version (`getMediaVersion`).
   Future<String> getMediaVersion({
     Duration timeout = const Duration(seconds: 5),
-  }) =>
-      FirmwareAndDeviceManager(transport).getMediaVersion(timeout: timeout);
+  }) => FirmwareAndDeviceManager(transport).getMediaVersion(timeout: timeout);
 
   /// Queries the printer's hardware serial number (`getSerialNumber`).
   Future<String> getSerialNumber({
     bool useEscpCommand = false,
     Duration timeout = const Duration(seconds: 5),
   }) =>
-      FirmwareAndDeviceManager(transport).getSerialNumber(
-        useEscpCommand: useEscpCommand,
-        timeout: timeout,
-      );
+      FirmwareAndDeviceManager(transport)
+          .getSerialNumber(useEscpCommand: useEscpCommand, timeout: timeout);
 
   /// Queries the printer's current boot mode (`getBootMode`).
-  Future<int> getBootMode({
-    Duration timeout = const Duration(seconds: 5),
-  }) =>
+  Future<int> getBootMode({Duration timeout = const Duration(seconds: 5)}) =>
       FirmwareAndDeviceManager(transport).getBootMode(timeout: timeout);
 
   /// Queries the printer's self-test system report (`getSystemReport`).
   Future<String> getSystemReport({
     Duration timeout = const Duration(seconds: 5),
-  }) =>
-      FirmwareAndDeviceManager(transport).getSystemReport(timeout: timeout);
+  }) => FirmwareAndDeviceManager(transport).getSystemReport(timeout: timeout);
 
   /// Queries the printer's stored template list (`getTemplateList`).
   Future<({int errorCode, List<TemplateInfo> templates})> getTemplateList({
     Duration timeout = const Duration(seconds: 5),
-  }) =>
-      TemplateManager(transport).getTemplateList(timeout: timeout);
+  }) => TemplateManager(transport).getTemplateList(timeout: timeout);
 
   /// Removes stored templates by ID (`removeTemplate`).
   Future<Uint8List> removeTemplate(List<int> keyList) =>
@@ -1353,15 +1361,14 @@ class PrinterSession {
 
   /// Queries NVRAM/EEPROM printer settings (`getPrinterSettings`).
   Future<({int errorCode, Map<PrinterSettingItem, String> settings})>
-      getPrinterSettings(
+  getPrinterSettings(
     List<PrinterSettingItem> keys, {
     Duration timeout = const Duration(seconds: 5),
-  }) =>
-      PrinterSettingManager(transport).getPrinterSettings(
-        keys,
-        isPjSeries: spec.series == PrinterSeries.pj,
-        timeout: timeout,
-      );
+  }) => PrinterSettingManager(transport).getPrinterSettings(
+    keys,
+    isPjSeries: spec.series == PrinterSeries.pj,
+    timeout: timeout,
+  );
 
   /// Updates NVRAM/EEPROM printer settings (`updatePrinterSettings`).
   Future<({int errorCode, Uint8List bytesSent})> updatePrinterSettings(
@@ -1369,26 +1376,24 @@ class PrinterSession {
     bool includeWirelessHeader = false,
     bool saveSettings = true,
     bool applyReset = false,
-  }) =>
-      PrinterSettingManager(transport).updatePrinterSettings(
-        settings,
-        isPjSeries: spec.series == PrinterSeries.pj,
-        includeWirelessHeader: includeWirelessHeader,
-        saveSettings: saveSettings,
-        applyReset: applyReset,
-      );
+  }) => PrinterSettingManager(transport).updatePrinterSettings(
+    settings,
+    isPjSeries: spec.series == PrinterSeries.pj,
+    includeWirelessHeader: includeWirelessHeader,
+    saveSettings: saveSettings,
+    applyReset: applyReset,
+  );
 
   /// Queries Bluetooth configuration preferences (`getBluetoothPreference`).
   Future<({int errorCode, BluetoothPreference preference})>
-      getBluetoothPreference({
+  getBluetoothPreference({
     bool? queryBluetooth21,
     Duration timeout = const Duration(seconds: 5),
-  }) =>
-      PrinterSettingManager(transport).getBluetoothPreference(
-        modelId: modelId,
-        queryBluetooth21: queryBluetooth21,
-        timeout: timeout,
-      );
+  }) => PrinterSettingManager(transport).getBluetoothPreference(
+    modelId: modelId,
+    queryBluetooth21: queryBluetooth21,
+    timeout: timeout,
+  );
 
   /// Updates Bluetooth configuration preferences (`updateBluetoothPreference`).
   Future<({int errorCode, Uint8List bytesSent})> updateBluetoothPreference(
@@ -1396,14 +1401,13 @@ class PrinterSession {
     bool saveSettings = true,
     bool queryCurrentBeforeUpdate = false,
     Duration timeout = const Duration(seconds: 5),
-  }) =>
-      PrinterSettingManager(transport).updateBluetoothPreference(
-        preference,
-        modelId: modelId,
-        saveSettings: saveSettings,
-        queryCurrentBeforeUpdate: queryCurrentBeforeUpdate,
-        timeout: timeout,
-      );
+  }) => PrinterSettingManager(transport).updateBluetoothPreference(
+    preference,
+    modelId: modelId,
+    saveSettings: saveSettings,
+    queryCurrentBeforeUpdate: queryCurrentBeforeUpdate,
+    timeout: timeout,
+  );
 
   /// Queries a Brother network printer's SNMP MIB metadata (`getNetPrinterInfo`).
   static Future<NetPrinterInfo> getNetPrinterInfo(
@@ -1412,11 +1416,10 @@ class PrinterSession {
     String community = 'public',
     SnmpUdpExchangeDelegate? udpDelegate,
     Duration timeout = const Duration(seconds: 3),
-  }) =>
-      SnmpPrinterClient(udpDelegate: udpDelegate).getNetPrinterInfo(
-        ipAddress,
-        port: port,
-        community: community,
-        timeout: timeout,
-      );
+  }) => SnmpPrinterClient(udpDelegate: udpDelegate).getNetPrinterInfo(
+    ipAddress,
+    port: port,
+    community: community,
+    timeout: timeout,
+  );
 }
