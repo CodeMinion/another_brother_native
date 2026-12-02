@@ -1,6 +1,6 @@
 name: another_brother_native
 description: "Pure-Dart cross-platform port of the Brother Mobile Printers SDK"
-version: 0.0.1
+version: 0.0.3
 homepage: https://github.com/CodeMinion/another_brother_native
 
 environment:

@@ -1,3 +1,13 @@
 ## 0.0.1
 
-* Initial release with support on Android, iOS, macOS, Linux and Windows. 
+* Initial release with support on Android, iOS, macOS, Linux and Windows.
+
+## 0.0.2
+
+* Improves support for printMultiPage.
+
+## 0.0.3
+
+* Improves Wi‑Fi SNMP discovery: longer scan window (2–12s), serial/node/mac OIDs on `/24` unicast sweeps, MAC from `BRW…` node names, ignore UDP no-route noise.
+* Adds `WifiDiscoveryHints` so apps can inject known printer IPs into SNMP primary targets.
+* Skips cellular / VPN interfaces when building the `/24` sweep; Soft‑AP gateway `192.168.118.1` only when the phone is on that subnet.
