@@ -335,6 +335,8 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
   bool _onlyShowTargetModel = false;
   bool _isScanning = false;
   bool _isPrinting = false;
+  bool _ptMultiPrintEnabled = false;
+  int _ptMultiPrintCount = 3;
   String _statusMessage =
       'Step 1: Pick a printer model. Step 2: Pick a connection type. Step 3: Click "Scan Bluetooth" to discover nearby printers.';
 
@@ -1202,15 +1204,14 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
             //   printInfo.printerModel = Model.PT_P910BT;
             //   printInfo.port = Port.BLUETOOTH;
             //   printInfo.labelNameIndex = PT.ordinalFromID(PT.W36.getId());
-            //   printInfo.isAutoCut = false;
-            //   printInfo.isCutAtEnd = true;
-            //   printInfo.isHalfCut = true;
+            //   Single label: isAutoCut = true, isHalfCut = false, isCutAtEnd = true
+            //   Multiprint:   isAutoCut = false, isHalfCut = true, isCutAtEnd = true
             ? PrintSettings(
                 modelId: _ptP910Model.id, // 68 (PT-P910BT)
                 paperId:
                     paper.paperId, // PaperDatabase.pt36W36mmTape (28 / PT.W36)
-                autoCut: false,
-                halfCut: true,
+                autoCut: !_ptMultiPrintEnabled,
+                halfCut: _ptMultiPrintEnabled,
                 cutAtEnd: true,
                 halftoneMode: HalftoneMode.patternDither,
                 compressPackBits: true,
@@ -1259,16 +1260,27 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                       ))));
 
     try {
-      final result = await session.printImage(
-        rgba,
-        _labelWidth,
-        _labelHeight,
-        settings,
-      );
+      final isPtMultiPrint = _isPtP910Mode && _ptMultiPrintEnabled;
+      final result = isPtMultiPrint
+          ? await session.printMultiPage(
+              List<Uint8List>.filled(_ptMultiPrintCount, rgba),
+              _labelWidth,
+              _labelHeight,
+              settings,
+            )
+          : await session.printImage(
+              rgba,
+              _labelWidth,
+              _labelHeight,
+              settings,
+            );
 
       if (!mounted) return;
       setState(() {
         if (result.isSuccess) {
+          final multiPrintExtra = isPtMultiPrint
+              ? ' ($_ptMultiPrintCount labels via printMultiPage with halfCut & cutAtEnd)'
+              : '';
           final transportExtra = simBleDelegate != null
               ? ' across ${simBleDelegate.chunksWritten} BLE GATT MTU chunks (180B MTU, '
                   'including ${_rj4250BinBytes.length}B $_rj4250BinPaperName custom paper .bin)'
@@ -1295,7 +1307,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                                                   ? ' on Windows RFCOMM channel ${windowsRfcommDelegate.activeChannel}'
                                                   : '')))))))));
           _statusMessage =
-              'Print succeeded on ${selected.modelName} ($_modeLabel)! Transmitted ${result.bytesTransmitted} bytes$transportExtra '
+              'Print succeeded on ${selected.modelName} ($_modeLabel)$multiPrintExtra! Transmitted ${result.bytesTransmitted} bytes$transportExtra '
               '(States: ${result.stateHistory.map((s) => s.name).join(" -> ")}).';
         } else {
           final errMsg = result.message;
@@ -1849,6 +1861,88 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                               : 'Target: ${_selectedDevice!.modelName} (${_selectedDevice!.identifier}) • Mode: $_modeLabel • Paper: ${paper.paperName} (${paper.physicalWidthMm}mm)',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
+                        if (_isPtP910Mode) ...<Widget>[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .secondaryContainer
+                                  .withValues(alpha: 0.4),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            'Multiprint Sample (printMultiPage)',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .titleSmall,
+                                          ),
+                                          Text(
+                                            'Half-cuts between labels and cuts at end in a single job',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Switch(
+                                      value: _ptMultiPrintEnabled,
+                                      onChanged: _isPrinting
+                                          ? null
+                                          : (val) => setState(
+                                                () =>
+                                                    _ptMultiPrintEnabled = val,
+                                              ),
+                                    ),
+                                  ],
+                                ),
+                                if (_ptMultiPrintEnabled) ...<Widget>[
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 8,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: <Widget>[
+                                      Text(
+                                        'Labels:',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
+                                      ),
+                                      for (final count in <int>[2, 3, 5])
+                                        ChoiceChip(
+                                          label: Text('$count'),
+                                          selected:
+                                              _ptMultiPrintCount == count,
+                                          onSelected: _isPrinting
+                                              ? null
+                                              : (_) => setState(
+                                                    () => _ptMultiPrintCount =
+                                                        count,
+                                                  ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         FilledButton.icon(
                           onPressed: (_selectedDevice == null ||
@@ -1870,7 +1964,9 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
                             child: Text(
                               _isPrinting
                                   ? 'Printing to ${_selectedDevice?.modelName} over $_modeLabel...'
-                                  : 'Print ${paper.paperName} (${paper.physicalWidthMm}mm) Label over $_modeLabel',
+                                  : (_isPtP910Mode && _ptMultiPrintEnabled
+                                      ? 'Print $_ptMultiPrintCount × ${paper.paperName} (${paper.physicalWidthMm}mm) Labels over $_modeLabel'
+                                      : 'Print ${paper.paperName} (${paper.physicalWidthMm}mm) Label over $_modeLabel'),
                             ),
                           ),
                         ),

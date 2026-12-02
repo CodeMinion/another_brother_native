@@ -788,6 +788,7 @@ class PrinterSession {
                 twoColor: cfg.twoColorRedBlack,
                 halfCut: cfg.halfCut,
                 cutAtEnd: cfg.cutAtEnd,
+                cutAtEnd: cfg.cutAtEnd,
                 specialTape: cfg.specialTape,
                 highResolution: cfg.highResolution,
               ),
@@ -862,6 +863,8 @@ class PrinterSession {
         }
         int completedPages = 0;
         var deadline = DateTime.now().add(cfg.statusTimeout);
+        int completedPages = 0;
+        var deadline = DateTime.now().add(cfg.statusTimeout);
         while (true) {
           final remaining = deadline.difference(DateTime.now());
           final sliceTimeout = remaining.isNegative
@@ -902,12 +905,18 @@ class PrinterSession {
             }
             deadline = DateTime.now().add(cfg.statusTimeout);
             continue;
+            completedPages++;
+            if (completedPages >= pages.length) {
+              break;
+            }
+            deadline = DateTime.now().add(cfg.statusTimeout);
+            continue;
           }
 
           // `statusType == 0x05` / `0x06` (Phase change: 0x01 = Printing, 0x00 = Waiting to receive / Idle)
           final isPrintingPhase =
               (endStatus.statusType == 0x05 || endStatus.statusType == 0x06) &&
-              endStatus.phaseType == 0x01;
+                  endStatus.phaseType == 0x01;
           if (isPrintingPhase) {
             deadline = DateTime.now().add(cfg.statusTimeout);
             continue;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:another_brother_native/brother_printer.dart';
 import 'package:test/test.dart';
@@ -593,6 +594,79 @@ void main() {
         PrinterSettingManager.buildWifiDirectPassphraseCommand('ValidPass123').sublist(0, 5),
         equals([0x1B, 0x69, 0x58, 0x2A, 0x31]),
       );
+    });
+
+    test('printMultiPage PT-P910BT halfCut/cutAtEnd flags and waits for all page completions', () async {
+      // PT-P910BT (modelId 68, series byte 0x50 'P', model byte 0x78 'x')
+      // Ready status packet: mediaWidthMm = 36 (0x24), mediaType = 0x01 (laminated)
+      final readyPacket = Uint8List(32)
+        ..[0] = 0x80
+        ..[1] = 0x20
+        ..[2] = 0x42
+        ..[3] = 0x30
+        ..[4] = 0x78
+        ..[10] = 36 // 36mm tape
+        ..[11] = 0x01 // Laminated tape
+        ..[18] = 0x00; // statusType 0x00 (Reply to status request)
+
+      final printDonePacket = Uint8List.fromList(readyPacket)..[18] = 0x01;
+      final List<Uint8List> writes = <Uint8List>[];
+
+      final mock = MockPrinterTransport(
+        onWrite: (written, transport) {
+          writes.add(written);
+          if (written.length == 3 && written[2] == 0x53) {
+            transport.simulateIncoming(readyPacket);
+          } else if (written.length > 10) {
+            // Simulate 3 sequential page-complete notifications for the 3-page job
+            transport.simulateIncoming(printDonePacket);
+            transport.simulateIncoming(printDonePacket);
+            transport.simulateIncoming(printDonePacket);
+          }
+        },
+      );
+
+      final session = PrinterSession(transport: mock, modelId: 68);
+      final rgba = Uint8List(16 * 8 * 4)..fillRange(0, 16 * 8 * 4, 0xFF);
+      final result = await session.printMultiPage(
+        List<Uint8List>.filled(3, rgba),
+        16,
+        8,
+        const PrintSettings(
+          modelId: 68,
+          paperId: 28, // PT W36
+          autoCut: false,
+          halfCut: true,
+          cutAtEnd: true,
+          pollCompletionAfterPrint: true,
+        ),
+      );
+
+      expect(result.isSuccess, isTrue);
+      // Verify all 3 printDonePackets were consumed (next read times out)
+      await expectLater(
+        mock.readExact(32, timeout: const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      // Verify ESC i K (0x1B 0x69 0x4B <flags>) and ESC i M (0x1B 0x69 0x4D <flags>) per page:
+      // All pages: halfCut (0x04) + cutAtEnd (0x08) = 0x0C, autoCut=false (0x00)
+      final jobBytes = writes.last;
+      final escIKFlags = <int>[];
+      final escIMFlags = <int>[];
+      for (int i = 0; i <= jobBytes.length - 4; i++) {
+        if (jobBytes[i] == 0x1B &&
+            jobBytes[i + 1] == 0x69 &&
+            jobBytes[i + 2] == 0x4B) {
+          escIKFlags.add(jobBytes[i + 3]);
+        } else if (jobBytes[i] == 0x1B &&
+            jobBytes[i + 1] == 0x69 &&
+            jobBytes[i + 2] == 0x4D) {
+          escIMFlags.add(jobBytes[i + 3]);
+        }
+      }
+      expect(escIKFlags, equals([0x0C, 0x0C, 0x0C]));
+      expect(escIMFlags, equals([0x00, 0x00, 0x00]));
     });
   });
 }
