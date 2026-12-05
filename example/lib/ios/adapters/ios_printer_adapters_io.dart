@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:another_brother_native/brother_printer.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -75,8 +76,8 @@ class IosBluetoothDiscoveryService implements PrinterDiscoveryService {
           },
         );
       }
-    } catch (_) {
-      // Ignore if Bluetooth adapter or ExternalAccessory manager is unavailable.
+    } on MissingPluginException {
+      // Ignore in headless widget/unit tests without a flutter_classic_bluetooth mock.
     }
   }
 }
@@ -206,10 +207,13 @@ typedef IosUsbDeviceLister = Future<List<Map<String, dynamic>>> Function();
 
 /// iOS USB / ExternalAccessory Printer Discovery Service.
 ///
-/// Note: iOS does not expose raw USB Host (`IOUSBHostDevice`) APIs to non-DriverKit
-/// iPhone apps; Brother printers connected to iOS via Lightning / USB-C MFi cables
-/// surface through `ExternalAccessory` (`flutter_classic_bluetooth.getPairedDevices()`)
-/// or an injected [deviceLister] in tests.
+/// Note: iOS does not expose raw USB Host / USB Printer Class (`IOUSBHostDevice`)
+/// APIs to regular apps, even with a Lightning or USB-C OTG adapter. Brother's
+/// MFi-certified printers (such as QL-1110NWB and PT-P910BT) only implement MFi
+/// over Bluetooth Classic—not over their wired USB ports—so wired USB printing
+/// is unsupported on iOS. Only accessories that expose an MFi `ExternalAccessory`
+/// session (`flutter_classic_bluetooth.getPairedDevices()`) or an injected
+/// [deviceLister] in tests will be returned here.
 class IosUsbDiscoveryService implements PrinterDiscoveryService {
   final IosUsbDeviceLister? _deviceLister;
   final FlutterClassicBluetooth _classicBluetooth;
@@ -261,7 +265,8 @@ class IosUsbDiscoveryService implements PrinterDiscoveryService {
       return;
     }
 
-    // Check connected MFi ExternalAccessory devices (which include wired Lightning/USB-C MFi accessories)
+    // Check connected MFi ExternalAccessory devices (note: Brother printers such as
+    // QL-1110NWB and PT-P910BT only expose MFi over Bluetooth, not wired USB/OTG).
     try {
       final accessories = await _classicBluetooth.getPairedDevices();
       for (final BtcDevice acc in accessories) {
@@ -292,6 +297,8 @@ class IosUsbDiscoveryService implements PrinterDiscoveryService {
           },
         );
       }
-    } catch (_) {}
+    } on MissingPluginException {
+      // Ignore in headless widget/unit tests without a flutter_classic_bluetooth mock.
+    }
   }
 }

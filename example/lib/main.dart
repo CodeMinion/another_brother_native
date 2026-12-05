@@ -714,7 +714,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
           ? (_isAndroid
               ? 'Scanning Android USB OTG printer devices (UsbManager 0x04f9)...'
               : (_isIOS
-                  ? 'Scanning iOS MFi ExternalAccessory USB printer devices...'
+                  ? 'Checking iOS MFi ExternalAccessory devices (wired USB/OTG is unsupported for Brother printers on iOS)...'
                   : (_isMacOS
                       ? 'Scanning macOS IOKit USB printer devices (0x04f9)...'
                       : (_isWindows
@@ -742,13 +742,25 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
         : (isBle
             ? _bleDiscoveryService
             : (isWifi ? _wifiDiscoveryService : _btDiscoveryService));
-    final found = await service
-        .discover(
-          timeout: isBle
-              ? const Duration(milliseconds: 3000)
-              : const Duration(seconds: 2),
-        )
-        .toList();
+    List<DiscoveredPrinter> found;
+    try {
+      found = await service
+          .discover(
+            timeout: isBle
+                ? const Duration(milliseconds: 3000)
+                : const Duration(seconds: 2),
+          )
+          .toList();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _devices = <DiscoveredPrinter>[];
+        _selectedDevice = null;
+        _isScanning = false;
+        _statusMessage = '$_modeLabel discovery failed: $e';
+      });
+      return;
+    }
 
     if (!mounted) return;
     setState(() {
@@ -765,7 +777,7 @@ class _BluetoothPrinterPageState extends State<BluetoothPrinterPage> {
             ? (_isAndroid
                 ? 'No USB OTG Brother printers found. You can add a simulated ${_targetModel.name} to test the full USB print flow.'
                 : (_isIOS
-                    ? 'No iOS MFi ExternalAccessory USB printers found. You can add a simulated ${_targetModel.name} to test the full USB print flow.'
+                    ? 'Wired USB/OTG printing is not supported on iOS for Brother printers (MFi on models like QL-1110NWB and PT-P910BT is Bluetooth-only; iOS does not expose USB Printer Class APIs). Use Bluetooth Classic (MFi) or Wi-Fi instead, or add a simulated ${_targetModel.name} to test the USB print flow.'
                     : (_isMacOS
                         ? 'No macOS IOKit Brother USB printers found. You can add a simulated ${_targetModel.name} to test the full USB print flow.'
                         : (_isWindows

@@ -774,6 +774,112 @@ void main() {
   });
 
   test(
+      'iOS Bluetooth and USB discovery services surface PlatformException instead of swallowing errors',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    const classicBtChannel =
+        MethodChannel('flutter_classic_bluetooth/methods');
+    messenger.setMockMethodCallHandler(classicBtChannel,
+        (MethodCall call) async {
+      if (call.method == 'getPairedDevices') {
+        throw PlatformException(
+          code: 'UNSUPPORTED',
+          message: 'ExternalAccessory unavailable',
+        );
+      }
+      return null;
+    });
+
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(classicBtChannel, null);
+    });
+
+    await expectLater(
+      IosBluetoothDiscoveryService().discover().toList(),
+      throwsA(
+        predicate<Object>(
+          (e) => e.toString().contains('ExternalAccessory unavailable'),
+        ),
+      ),
+    );
+    await expectLater(
+      IosUsbDiscoveryService().discover().toList(),
+      throwsA(
+        predicate<Object>(
+          (e) => e.toString().contains('ExternalAccessory unavailable'),
+        ),
+      ),
+    );
+  });
+
+  testWidgets(
+      'iOS USB scan shows explicit unsupported message and surfaces discovery errors',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(540, 1100);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const classicBtChannel =
+        MethodChannel('flutter_classic_bluetooth/methods');
+
+    bool failDiscovery = false;
+    messenger.setMockMethodCallHandler(classicBtChannel,
+        (MethodCall call) async {
+      if (call.method == 'getPairedDevices') {
+        if (failDiscovery) {
+          throw PlatformException(
+            code: 'EA_ERROR',
+            message: 'Simulated EA failure',
+          );
+        }
+        return <Map<String, Object?>>[];
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(classicBtChannel, null);
+    });
+
+    await tester.pumpWidget(
+      const BrotherLinuxExampleApp(isIOSOverride: true),
+    );
+
+    await tester.ensureVisible(find.text('USB'));
+    await tester.pump();
+    await tester.tap(find.text('USB'));
+    await tester.pump();
+
+    final scanButton = find.widgetWithIcon(FilledButton, Icons.usb);
+    await tester.ensureVisible(scanButton);
+    await tester.tap(scanButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(
+      find.textContaining('Wired USB/OTG printing is not supported on iOS'),
+      findsOneWidget,
+    );
+
+    failDiscovery = true;
+    await tester.tap(scanButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(
+      find.textContaining('Simulated EA failure'),
+      findsOneWidget,
+    );
+  });
+
+  test(
       'Windows discovery adapters and transport delegates use flutter_classic_bluetooth, permission_handler, usbprint.sys, and flutter_blue_plus',
       () async {
     TestWidgetsFlutterBinding.ensureInitialized();
