@@ -38,7 +38,8 @@ class TcpPrinterTransport implements PrinterTransport {
         }
       },
       onError: (Object e, StackTrace st) {
-        if (!_streamController.isClosed) {
+        // Broadcast addError with no listener is an uncaught zone error.
+        if (!_streamController.isClosed && _streamController.hasListener) {
           _streamController.addError(e, st);
         }
       },

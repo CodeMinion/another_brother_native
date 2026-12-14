@@ -15,3 +15,4 @@
 ## 0.0.4
 
 * Fixes TCP disconnect after print: `Socket.close()` while a `flush()` is in flight throws `Bad state: StreamSink is bound to a stream`. Disconnect now cancels the listen subscription and `Socket.destroy()`s the socket.
+* Forwards Wi-Fi TCP socket errors only when a reader is attached, so a post-print `SocketException` is not an uncaught zone error.
