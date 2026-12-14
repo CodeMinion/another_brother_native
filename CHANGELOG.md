@@ -11,3 +11,7 @@
 * Improves Wi‑Fi SNMP discovery: longer scan window (2–12s), serial/node/mac OIDs on `/24` unicast sweeps, MAC from `BRW…` node names, ignore UDP no-route noise.
 * Adds `WifiDiscoveryHints` so apps can inject known printer IPs into SNMP primary targets.
 * Skips cellular / VPN interfaces when building the `/24` sweep; Soft‑AP gateway `192.168.118.1` only when the phone is on that subnet.
+
+## 0.0.4
+
+* Fixes TCP disconnect after print: `Socket.close()` while a `flush()` is in flight throws `Bad state: StreamSink is bound to a stream`. Disconnect now cancels the listen subscription and `Socket.destroy()`s the socket.
