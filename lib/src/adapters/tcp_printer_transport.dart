@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
+
 import 'package:universal_io/io.dart';
+
 import '../ports/printer_transport.dart';
 
 /// TCP / Wi-Fi Socket Transport Adapter (`dart:io` - Pure Dart).
@@ -12,6 +14,8 @@ class TcpPrinterTransport implements PrinterTransport {
   final Duration timeout;
 
   Socket? _socket;
+  StreamSubscription<Uint8List>? _subscription;
+  bool _disconnecting = false;
   final StreamController<Uint8List> _streamController =
       StreamController<Uint8List>.broadcast();
   final List<int> _pendingBuffer = <int>[];
@@ -25,14 +29,27 @@ class TcpPrinterTransport implements PrinterTransport {
   @override
   Future<void> connect() async {
     _socket = await Socket.connect(host, port, timeout: timeout);
-    _socket!.listen(
+    _subscription = _socket!.listen(
       (Uint8List data) {
         final copy = Uint8List.fromList(data);
         _pendingBuffer.addAll(copy);
-        _streamController.add(copy);
+        if (!_streamController.isClosed) {
+          _streamController.add(copy);
+        }
       },
-      onError: (Object e, StackTrace st) => _streamController.addError(e, st),
-      onDone: () => disconnect(),
+      onError: (Object e, StackTrace st) {
+        // Broadcast addError with no listener is an uncaught zone error.
+        if (!_streamController.isClosed && _streamController.hasListener) {
+          _streamController.addError(e, st);
+        }
+      },
+      // The printer can close TCP while write() is still in Socket.flush().
+      // flush() binds the IOSink, so Socket.close() throws
+      // "StreamSink is bound to a stream". destroy() tears the socket down
+      // without closing that bound sink.
+      onDone: () {
+        unawaited(disconnect());
+      },
     );
   }
 
@@ -94,12 +111,21 @@ class TcpPrinterTransport implements PrinterTransport {
 
   @override
   Future<void> disconnect() async {
-    await _socket?.close();
-    _socket?.destroy();
+    if (_disconnecting) return;
+    _disconnecting = true;
+    final socket = _socket;
+    final subscription = _subscription;
     _socket = null;
+    _subscription = null;
+    try {
+      await subscription?.cancel();
+      // Do not Socket.close(): an in-flight flush() binds the StreamSink.
+      socket?.destroy();
+    } finally {
+      _disconnecting = false;
+    }
   }
 
   @override
   bool get isConnected => _socket != null;
 }
-
