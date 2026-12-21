@@ -695,7 +695,16 @@ class WifiPrinterTransport implements PrinterTransport {
   Future<void> connect() async {
     await _tcpTransport.connect();
     await _tcpSub?.cancel();
-    _tcpSub = _tcpTransport.readStream.listen(_enqueueInbound);
+    // After print the printer may close TCP. SocketException on this stream
+    // must not be an uncaught zone error: listen() with no onError does that.
+    _tcpSub = _tcpTransport.readStream.listen(
+      _enqueueInbound,
+      onError: (Object e, StackTrace st) {
+        if (!_readController.isClosed && _readController.hasListener) {
+          _readController.addError(e, st);
+        }
+      },
+    );
   }
 
   @override
