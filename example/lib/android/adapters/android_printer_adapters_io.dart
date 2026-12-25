@@ -1,10 +1,9 @@
 import 'dart:async';
 
 import 'package:another_brother_native/brother_printer.dart';
-import 'package:bluetooth_classic/bluetooth_classic.dart';
-import 'package:bluetooth_classic/models/device.dart' as bt_classic;
 import 'package:flutter_android_usb_bulk_transfer/flutter_android_usb_bulk_transfer.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:universal_io/io.dart';
 
@@ -26,28 +25,18 @@ Future<void> requestAndroidBluetoothPermissions() async {
 }
 
 /// Android Bluetooth Classic (RFCOMM / SPP) Discovery Service powered by
-/// `package:bluetooth_classic` and `package:permission_handler`.
+/// `package:flutter_classic_bluetooth` and `package:permission_handler`.
 ///
 /// Mirrors `com.brother.ptouch.sdk.connection.BluetoothConnection.getPrinterDevice()`
 /// (`extracted/classes.jar`) by requesting Android Bluetooth permissions via
 /// `permission_handler` and querying bonded/paired devices
-/// (`BluetoothClassic.getPairedDevices()`) as well as listening to
-/// `onDeviceDiscovered()` during an active scan.
+/// (`FlutterClassicBluetooth.getPairedDevices()`) as well as listening to
+/// `discoveryResults` during an active scan.
 class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
-  final BluetoothClassic _bluetoothClassic;
+  final FlutterClassicBluetooth _classicBluetooth;
 
-  /// Cached broadcast stream wrapping `BluetoothClassic.onDeviceDiscovered()`,
-  /// because `package:bluetooth_classic` uses a single-subscription
-  /// `StreamController` on a global singleton `BluetoothClassicPlatform.instance`.
-  static Stream<bt_classic.Device>? _sharedDiscoveryBroadcastStream;
-
-  AndroidBluetoothDiscoveryService({BluetoothClassic? bluetoothClassic})
-      : _bluetoothClassic = bluetoothClassic ?? BluetoothClassic();
-
-  Stream<bt_classic.Device> _getDiscoveryBroadcastStream() {
-    return _sharedDiscoveryBroadcastStream ??=
-        _bluetoothClassic.onDeviceDiscovered().asBroadcastStream();
-  }
+  AndroidBluetoothDiscoveryService({FlutterClassicBluetooth? classicBluetooth})
+      : _classicBluetooth = classicBluetooth ?? FlutterClassicBluetooth();
 
   @override
   Stream<DiscoveredPrinter> discover({
@@ -57,20 +46,21 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
 
     await requestAndroidBluetoothPermissions();
 
-    // 1. Yield paired/bonded Bluetooth Classic devices immediately
+    // 1. Yield paired/bonded Bluetooth Classic devices immediately via flutter_classic_bluetooth
     try {
-      final paired = await _bluetoothClassic.getPairedDevices();
-      for (final bt_classic.Device device in paired) {
-        final mac = device.address.trim().toUpperCase();
+      final paired = await _classicBluetooth.getPairedDevices();
+      for (final BtcDevice device in paired) {
+        final mac = device.address.trim().replaceAll('-', ':').toUpperCase();
         if (mac.isEmpty || !seenMacs.add(mac)) continue;
-        final name = (device.name ?? '').trim();
+        final name = (device.name ?? device.alias ?? '').trim();
         yield DiscoveredPrinter(
           modelName: name.isNotEmpty ? name : 'Bluetooth Printer ($mac)',
           identifier: mac,
           portType: PrinterPortType.bluetoothClassic,
           metadata: <String, dynamic>{
             'macAddress': mac,
-            'bonded': true,
+            'bonded': device.bondState == BtcBondState.bonded,
+            if (device.rssi != null) 'rssi': device.rssi,
             'platform': 'android',
           },
         );
@@ -80,14 +70,13 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
     }
 
     // 2. Also run a short discovery scan for nearby unpaired printers
-    StreamSubscription<bt_classic.Device>? sub;
+    StreamSubscription<BtcDevice>? sub;
     final discoveredQueue = <DiscoveredPrinter>[];
     try {
-      sub = _getDiscoveryBroadcastStream()
-          .listen((bt_classic.Device device) {
-        final mac = device.address.trim().toUpperCase();
+      sub = _classicBluetooth.discoveryResults.listen((BtcDevice device) {
+        final mac = device.address.trim().replaceAll('-', ':').toUpperCase();
         if (mac.isEmpty || !seenMacs.add(mac)) return;
-        final name = (device.name ?? '').trim();
+        final name = (device.name ?? device.alias ?? '').trim();
         discoveredQueue.add(
           DiscoveredPrinter(
             modelName: name.isNotEmpty ? name : 'Bluetooth Printer ($mac)',
@@ -95,21 +84,22 @@ class AndroidBluetoothDiscoveryService implements PrinterDiscoveryService {
             portType: PrinterPortType.bluetoothClassic,
             metadata: <String, dynamic>{
               'macAddress': mac,
-              'bonded': false,
+              'bonded': device.bondState == BtcBondState.bonded,
+              if (device.rssi != null) 'rssi': device.rssi,
               'platform': 'android',
             },
           ),
         );
       });
 
-      await _bluetoothClassic.startScan();
+      await _classicBluetooth.startDiscovery();
       final waitMs = timeout.inMilliseconds.clamp(200, 3000);
       await Future<void>.delayed(Duration(milliseconds: waitMs));
     } catch (_) {
       // Ignore scan errors if discovery is unsupported.
     } finally {
       try {
-        await _bluetoothClassic.stopScan();
+        await _classicBluetooth.stopDiscovery();
       } catch (_) {}
       await sub?.cancel();
     }
