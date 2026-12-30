@@ -55,6 +55,11 @@ class PrintSettings {
   final bool rotate180;
   final int cutPageInterval;
   final int feedMarginDots;
+
+  /// Number of times the whole job is printed. Multi-page jobs are collated
+  /// (`1, 2, 1, 2`), and values below `1` print a single copy.
+  ///
+  /// Applies to rasterized pages only; pre-rendered `.prn` / `.bin` data is sent as is.
   final int copies;
   final bool verifyStatusBeforePrint;
   final bool pollCompletionAfterPrint;
@@ -703,7 +708,14 @@ class PrinterSession {
         jobBuffer.add(CommandCreator.initMode9Command);
       }
 
-      for (int pageIdx = 0; pageIdx < pages.length; pageIdx++) {
+      // Every copy is sent as its own set of pages, so page type, cut and finalize
+      // commands (and the completion count below) run over `totalPages`. Raster data
+      // is identical between copies and is only encoded once per source page.
+      final copies = cfg.copies < 1 ? 1 : cfg.copies;
+      final totalPages = pages.length * copies;
+      final encodedPages = List<Uint8List?>.filled(pages.length, null);
+
+      for (int pageIdx = 0; pageIdx < totalPages; pageIdx++) {
         if (_cancelRequested) {
           await cancel();
           return PrintJobResult(
@@ -715,11 +727,12 @@ class PrinterSession {
           );
         }
 
-        final page = pages[pageIdx];
+        final sourceIdx = pageIdx % pages.length;
+        final page = pages[sourceIdx];
         final pageWidth = page.width;
         final pageHeight = page.height;
         final isFirstPage = pageIdx == 0;
-        final isLastPage = pageIdx == pages.length - 1;
+        final isLastPage = pageIdx == totalPages - 1;
 
         // 3. Configure Media:
         //    - For PJ series (`PJRasterData::createStartPageCommand` at `0x001deb00` on page 0,
@@ -820,7 +833,7 @@ class PrinterSession {
 
         // 4. Halftone & Stream Raster Lines
         _transitionTo(PrinterSessionState.streamingRaster);
-        final pageBytes = buildRasterLinesPayload(
+        final pageBytes = encodedPages[sourceIdx] ??= buildRasterLinesPayload(
           page.rgbaPixels,
           pageWidth,
           pageHeight,
@@ -897,7 +910,7 @@ class PrinterSession {
           // `statusType == 0x01` (Print completed): wait for all pages in a multi-page job.
           if (endStatus.statusType == 0x01) {
             completedPages++;
-            if (completedPages >= pages.length) {
+            if (completedPages >= totalPages) {
               break;
             }
             deadline = DateTime.now().add(cfg.statusTimeout);
