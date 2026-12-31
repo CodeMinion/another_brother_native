@@ -668,6 +668,230 @@ void main() {
       expect(escIKFlags, equals([0x0C, 0x0C, 0x0C]));
       expect(escIMFlags, equals([0x00, 0x00, 0x00]));
     });
+
+    test('PrintSettings.copies <= 0 returns errorInvalidParameter without writing', () async {
+      final writes = <Uint8List>[];
+      final mock = MockPrinterTransport(
+        onWrite: (written, _) => writes.add(written),
+      );
+      final session = PrinterSession(transport: mock, modelId: 53);
+      final rgba = Uint8List(8 * 4 * 4);
+
+      for (final invalidCopies in [0, -1, -5]) {
+        final res = await session.printImage(
+          rgba,
+          8,
+          4,
+          PrintSettings(
+            modelId: 53,
+            paperId: 16,
+            copies: invalidCopies,
+            verifyStatusBeforePrint: false,
+          ),
+        );
+        expect(res.isSuccess, isFalse);
+        expect(res.errorCode, equals(BrotherErrorCodes.errorInvalidParameter));
+        expect(res.bytesTransmitted, equals(0));
+      }
+      expect(writes, isEmpty);
+    });
+
+    test('PrintSettings.copies repeats single page with 0x0C/0x1A framing and polls all copies', () async {
+      final readyPacket = Uint8List(32)
+        ..[0] = 0x80
+        ..[1] = 0x20
+        ..[2] = 0x42
+        ..[3] = 0x34
+        ..[4] = 0x41 // QL-820NWB (ID 53)
+        ..[10] = 62
+        ..[11] = 0x0A
+        ..[18] = 0x00;
+      final printDonePacket = Uint8List.fromList(readyPacket)..[18] = 0x01;
+      final writes = <Uint8List>[];
+
+      final mock = MockPrinterTransport(
+        onWrite: (written, transport) {
+          writes.add(written);
+          if (written.length == 3 && written[2] == 0x53) {
+            transport.simulateIncoming(readyPacket);
+          } else if (written.length > 10) {
+            // 3 copies -> 3 completion notifications
+            transport.simulateIncoming(printDonePacket);
+            transport.simulateIncoming(printDonePacket);
+            transport.simulateIncoming(printDonePacket);
+          }
+        },
+      );
+
+      final session = PrinterSession(transport: mock, modelId: 53);
+      final rgba = Uint8List(16 * 6 * 4)..fillRange(0, 16 * 6 * 4, 0xFF);
+      final result = await session.printImage(
+        rgba,
+        16,
+        6,
+        const PrintSettings(
+          modelId: 53,
+          paperId: 16,
+          copies: 3,
+          verifyStatusBeforePrint: true,
+          pollCompletionAfterPrint: true,
+        ),
+      );
+
+      expect(result.isSuccess, isTrue);
+      // All 3 printDonePackets were consumed
+      await expectLater(
+        mock.readExact(32, timeout: const Duration(milliseconds: 50)),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      final jobBytes = writes.last;
+      // ESC i a 0x01 (raster mode init) emitted exactly once
+      int rasterModeInitCount = 0;
+      // ESC i ! 0x00 (change status mode) emitted only on first output page
+      int statusNotifyCount = 0;
+      // ESC i z (13 bytes: 1B 69 7A <valid> <type> <w> <l> <lines4B> <pageType> 0x00)
+      final escIzPageTypes = <int>[];
+      final escIzOffsets = <int>[];
+
+      for (int i = 0; i <= jobBytes.length - 4; i++) {
+        if (jobBytes[i] == 0x1B &&
+            jobBytes[i + 1] == 0x69 &&
+            jobBytes[i + 2] == 0x61 &&
+            jobBytes[i + 3] == 0x01) {
+          rasterModeInitCount++;
+        } else if (jobBytes[i] == 0x1B &&
+            jobBytes[i + 1] == 0x69 &&
+            jobBytes[i + 2] == 0x21 &&
+            jobBytes[i + 3] == 0x00) {
+          statusNotifyCount++;
+        } else if (i <= jobBytes.length - 13 &&
+            jobBytes[i] == 0x1B &&
+            jobBytes[i + 1] == 0x69 &&
+            jobBytes[i + 2] == 0x7A) {
+          escIzOffsets.add(i);
+          escIzPageTypes.add(jobBytes[i + 11]);
+        }
+      }
+
+      expect(rasterModeInitCount, equals(1));
+      expect(statusNotifyCount, equals(1));
+      expect(escIzPageTypes, equals([0, 1, 1]));
+      // Intermediate copies terminate with 0x0C (right before next ESC i z), final copy with 0x1A
+      expect(jobBytes[escIzOffsets[1] - 1], equals(0x0C));
+      expect(jobBytes[escIzOffsets[2] - 1], equals(0x0C));
+      expect(jobBytes.last, equals(0x1A));
+    });
+
+    test('PrintSettings.copies emits uncollated [P0, P0, P1, P1] order for multi-page jobs', () async {
+      final writes = <Uint8List>[];
+      final mock = MockPrinterTransport(
+        onWrite: (written, _) => writes.add(written),
+      );
+      final session = PrinterSession(transport: mock, modelId: 53);
+
+      // Two pages with distinct heights (5 lines and 9 lines) so ESC i z rasterLineCount proves order
+      final page0 = DecodedRgbaImage(
+        rgbaPixels: Uint8List(16 * 5 * 4),
+        width: 16,
+        height: 5,
+      );
+      final page1 = DecodedRgbaImage(
+        rgbaPixels: Uint8List(16 * 9 * 4),
+        width: 16,
+        height: 9,
+      );
+
+      final result = await session.printDecodedPages(
+        [page0, page1],
+        const PrintSettings(
+          modelId: 53,
+          paperId: 16,
+          copies: 2,
+          verifyStatusBeforePrint: false,
+        ),
+      );
+
+      expect(result.isSuccess, isTrue);
+      final jobBytes = writes.single;
+      final lineCounts = <int>[];
+      final pageTypes = <int>[];
+      final escIzOffsets = <int>[];
+
+      for (int i = 0; i <= jobBytes.length - 13; i++) {
+        if (jobBytes[i] == 0x1B &&
+            jobBytes[i + 1] == 0x69 &&
+            jobBytes[i + 2] == 0x7A) {
+          escIzOffsets.add(i);
+          final lines = jobBytes[i + 7] |
+              (jobBytes[i + 8] << 8) |
+              (jobBytes[i + 9] << 16) |
+              (jobBytes[i + 10] << 24);
+          lineCounts.add(lines);
+          pageTypes.add(jobBytes[i + 11]);
+        }
+      }
+
+      // Uncollated: [P0 (5 lines), P0 (5 lines), P1 (9 lines), P1 (9 lines)]
+      expect(lineCounts, equals([5, 5, 9, 9]));
+      expect(pageTypes, equals([0, 1, 1, 1]));
+      expect(jobBytes[escIzOffsets[1] - 1], equals(0x0C));
+      expect(jobBytes[escIzOffsets[2] - 1], equals(0x0C));
+      expect(jobBytes[escIzOffsets[3] - 1], equals(0x0C));
+      expect(jobBytes.last, equals(0x1A));
+    });
+
+    test('PrintSettings.copies on PJ series emits start command once and default mode once at end', () async {
+      final writes = <Uint8List>[];
+      final mock = MockPrinterTransport(
+        onWrite: (written, _) => writes.add(written),
+      );
+      // PJ-773 (modelId 29)
+      final session = PrinterSession(transport: mock, modelId: 29);
+      final rgba = Uint8List(16 * 4 * 4);
+
+      final result = await session.printImage(
+        rgba,
+        16,
+        4,
+        const PrintSettings(
+          modelId: 29,
+          copies: 2,
+          verifyStatusBeforePrint: false,
+        ),
+      );
+
+      expect(result.isSuccess, isTrue);
+      final jobBytes = writes.single;
+
+      // Count ESC ~ d (density command inside createPjStartPageCommand) -> should be 1
+      int pjDensityCmdCount = 0;
+      // Count ESC ~ l (paper length command, emitted in start page AND common page) -> should be 2
+      int pjPaperLengthCmdCount = 0;
+      // Count ESC i a 0xFF (setDefaultModeCommand) -> should be 1, at the very end
+      int defaultModeCount = 0;
+
+      for (int i = 0; i <= jobBytes.length - 3; i++) {
+        if (jobBytes[i] == 0x1B && jobBytes[i + 1] == 0x7E) {
+          if (jobBytes[i + 2] == 0x64) pjDensityCmdCount++;
+          if (jobBytes[i + 2] == 0x6C) pjPaperLengthCmdCount++;
+        } else if (i <= jobBytes.length - 4 &&
+            jobBytes[i] == 0x1B &&
+            jobBytes[i + 1] == 0x69 &&
+            jobBytes[i + 2] == 0x61 &&
+            jobBytes[i + 3] == 0xFF) {
+          defaultModeCount++;
+        }
+      }
+
+      expect(pjDensityCmdCount, equals(1));
+      expect(pjPaperLengthCmdCount, equals(2));
+      expect(defaultModeCount, equals(1));
+      expect(
+        jobBytes.sublist(jobBytes.length - 4),
+        equals([0x1B, 0x69, 0x61, 0xFF]),
+      );
+    });
   });
 }
 

@@ -611,6 +611,19 @@ class PrinterSession {
       );
     }
 
+    if (cfg.copies < 1) {
+      _transitionTo(PrinterSessionState.errorAborted);
+      return PrintJobResult(
+        isSuccess: false,
+        errorCode: BrotherErrorCodes.errorInvalidParameter,
+        errorMessage:
+            'PrintSettings.copies must be at least 1 (got ${cfg.copies}).',
+        status: _lastStatus,
+        bytesTransmitted: 0,
+        stateHistory: stateHistory,
+      );
+    }
+
     int totalSent = 0;
 
     try {
@@ -703,6 +716,8 @@ class PrinterSession {
         jobBuffer.add(CommandCreator.initMode9Command);
       }
 
+      final totalOutputPages = pages.length * cfg.copies;
+
       for (int pageIdx = 0; pageIdx < pages.length; pageIdx++) {
         if (_cancelRequested) {
           await cancel();
@@ -718,134 +733,152 @@ class PrinterSession {
         final page = pages[pageIdx];
         final pageWidth = page.width;
         final pageHeight = page.height;
-        final isFirstPage = pageIdx == 0;
-        final isLastPage = pageIdx == pages.length - 1;
 
-        // 3. Configure Media:
-        //    - For PJ series (`PJRasterData::createStartPageCommand` at `0x001deb00` on page 0,
-        //      `PJRasterData::createCommonPageCommand` at `0x001ded20` on subsequent pages):
-        //      ESC ~ d -> ESC ~ p -> ESC ~ f -> ESC ~ - -> [ESC ~ e V] -> [ESC ~ e R]
-        //      -> ESC ~ h / ESC ~ w -> ESC ~ l
-        //    - For QL/PT/RJ/TD (`RasterData::createStartPageCommand` at `0x001fc950` +
-        //      `RasterData::setControlCodeBeforePageCommand` at `0x001fbea0`):
-        //      ESC i ! 0x00 -> ESC i z -> [ESC i K] -> ESC i M -> [ESC i A] -> ESC i d -> M
-        _transitionTo(PrinterSessionState.configuringMedia);
-        if (isPjSeries) {
-          final isPj700Or800 =
-              modelInfo.name.contains('7') || modelInfo.name.contains('8');
-          final effectiveFeedByte =
-              cfg.pjFeedModeByte ?? (paper.isRoll ? 0x01 : 0x02);
-          final effectivePaperLengthDots = effectiveFeedByte == 0x00
-              ? (paper.marginTopDots + pageHeight + cfg.feedMarginDots)
-              : paper.paperLengthDots;
-          if (isFirstPage) {
-            jobBuffer.add(
-              CommandCreator.createPjStartPageCommand(
-                enumId: paper.enumId,
-                resolutionDpi: printerSpec.resolutionX,
-                printableWidthDots: paper.widthDots,
-                marginRightDots: paper.marginRightDots,
-                paperLengthDots: effectivePaperLengthDots,
-                isRoll: paper.isRoll,
-                density: cfg.pjDensity,
-                twoPly: cfg.pjCarbon2Ply,
-                feedModeByte: effectiveFeedByte,
-                dashLine: cfg.pjDashLine,
-                supportsSpeed: isPj700Or800,
-                speed: cfg.pjSpeed,
-                supportsRollCase: isPj700Or800,
-                rollPrinterCase: cfg.pjRollPrinterCase,
-              ),
-            );
-          } else {
-            jobBuffer.add(
-              CommandCreator.createPjPaperLengthCommand(
-                effectivePaperLengthDots,
-              ),
-            );
-          }
-        } else {
-          if (isFirstPage) {
-            if (printerSpec.changeStatusModeSupported) {
-              jobBuffer.add(
-                CommandCreator.createChangeStatusModeCommand(notify: true),
-              );
-            }
-          }
-          jobBuffer.add(
-            CommandCreator.createPrintInfoCommand(
-              mediaType: paper.mediaTypeByte,
-              mediaWidthMm: paper.escIzWidthMm,
-              mediaLengthMm: paper.physicalLengthMm,
-              rasterLineCount: pageHeight,
-              pageType: isFirstPage ? 0 : 1,
-              qualityPriority: !cfg.twoColorRedBlack,
-            ),
-          );
-          if (printerSpec.advancedCutSupported) {
-            jobBuffer.add(
-              CommandCreator.createAdvancedCutCommand(
-                twoColor: cfg.twoColorRedBlack,
-                halfCut: cfg.halfCut,
-                cutAtEnd: cfg.cutAtEnd,
-                specialTape: cfg.specialTape,
-                highResolution: cfg.highResolution,
-              ),
-            );
-          }
-          jobBuffer.add(
-            CommandCreator.createAutoCutCommand(
-              autoCut: cfg.autoCut && printerSpec.autoCutSupported,
-            ),
-          );
-          if (cfg.autoCut && printerSpec.autoCutSupported) {
-            jobBuffer.add(
-              CommandCreator.createCutIntervalCommand(cfg.cutPageInterval),
-            );
-          }
-          final effectiveFeedMarginDots = hasCustomPaper
-              ? (paper.isDieCut ? 0 : paper.feedMarginDots)
-              : cfg.feedMarginDots;
-          jobBuffer
-            ..add(
-              CommandCreator.createMarginFeedCommand(effectiveFeedMarginDots),
-            )
-            ..add(
-              CommandCreator.createCompressionModeCommand(
-                packBits:
-                    cfg.compressPackBits && printerSpec.tiffPackBitsSupported,
-              ),
-            );
-        }
-
-        // 4. Halftone & Stream Raster Lines
-        _transitionTo(PrinterSessionState.streamingRaster);
+        // Rasterize once per unique page (matches native `RasterPrint::print`, `0x00205a10`),
+        // then emit `cfg.copies` uncollated copies (`[P0, P0, ..., P1, P1, ...]`).
         final pageBytes = buildRasterLinesPayload(
           page.rgbaPixels,
           pageWidth,
           pageHeight,
           cfg,
         );
-        jobBuffer.add(pageBytes);
 
-        // 5. Finalize Page:
-        //    - For PJ non-Mode 9: `ESC ~ \f` (`[0x1B, 0x7E, 0x0C]`) is already at the end of `pageBytes`.
-        //    - For PJ Mode 9: `ESC ^ \f` (`[0x1B, 0x5E, 0x0C]`) is appended (`RasterPrint::createRasterData` at `0x00205690`).
-        //    - For QL/PT/RJ/TD: `0x0C` FormFeed (intermediate page) or `0x1A` Final Print (last page).
-        _transitionTo(PrinterSessionState.finalizingPage);
-        if (isPjSeries) {
-          if (cfg.useMode9 && printerSpec.mode9Supported) {
-            jobBuffer.add(CommandCreator.mode9FormFeedCommand);
+        for (int copyIdx = 0; copyIdx < cfg.copies; copyIdx++) {
+          if (_cancelRequested) {
+            await cancel();
+            return PrintJobResult(
+              isSuccess: false,
+              errorCode: BrotherErrorCodes.errorCommunicationError,
+              status: _lastStatus,
+              bytesTransmitted: totalSent,
+              stateHistory: stateHistory,
+            );
           }
-          if (isLastPage) {
-            // `RasterPrint::print` (`0x00205a10` lines 212-239) restores default mode `ESC i a 0xFF`
-            jobBuffer.add(CommandCreator.setDefaultModeCommand);
+
+          final globalPageIdx = pageIdx * cfg.copies + copyIdx;
+          final isFirstPage = globalPageIdx == 0;
+          final isLastPage = globalPageIdx == totalOutputPages - 1;
+
+          // 3. Configure Media:
+          //    - For PJ series (`PJRasterData::createStartPageCommand` at `0x001deb00` on page 0,
+          //      `PJRasterData::createCommonPageCommand` at `0x001ded20` on subsequent pages):
+          //      ESC ~ d -> ESC ~ p -> ESC ~ f -> ESC ~ - -> [ESC ~ e V] -> [ESC ~ e R]
+          //      -> ESC ~ h / ESC ~ w -> ESC ~ l
+          //    - For QL/PT/RJ/TD (`RasterData::createStartPageCommand` at `0x001fc950` +
+          //      `RasterData::setControlCodeBeforePageCommand` at `0x001fbea0`):
+          //      ESC i ! 0x00 -> ESC i z -> [ESC i K] -> ESC i M -> [ESC i A] -> ESC i d -> M
+          _transitionTo(PrinterSessionState.configuringMedia);
+          if (isPjSeries) {
+            final isPj700Or800 =
+                modelInfo.name.contains('7') || modelInfo.name.contains('8');
+            final effectiveFeedByte =
+                cfg.pjFeedModeByte ?? (paper.isRoll ? 0x01 : 0x02);
+            final effectivePaperLengthDots = effectiveFeedByte == 0x00
+                ? (paper.marginTopDots + pageHeight + cfg.feedMarginDots)
+                : paper.paperLengthDots;
+            if (isFirstPage) {
+              jobBuffer.add(
+                CommandCreator.createPjStartPageCommand(
+                  enumId: paper.enumId,
+                  resolutionDpi: printerSpec.resolutionX,
+                  printableWidthDots: paper.widthDots,
+                  marginRightDots: paper.marginRightDots,
+                  paperLengthDots: effectivePaperLengthDots,
+                  isRoll: paper.isRoll,
+                  density: cfg.pjDensity,
+                  twoPly: cfg.pjCarbon2Ply,
+                  feedModeByte: effectiveFeedByte,
+                  dashLine: cfg.pjDashLine,
+                  supportsSpeed: isPj700Or800,
+                  speed: cfg.pjSpeed,
+                  supportsRollCase: isPj700Or800,
+                  rollPrinterCase: cfg.pjRollPrinterCase,
+                ),
+              );
+            } else {
+              jobBuffer.add(
+                CommandCreator.createPjPaperLengthCommand(
+                  effectivePaperLengthDots,
+                ),
+              );
+            }
+          } else {
+            if (isFirstPage) {
+              if (printerSpec.changeStatusModeSupported) {
+                jobBuffer.add(
+                  CommandCreator.createChangeStatusModeCommand(notify: true),
+                );
+              }
+            }
+            jobBuffer.add(
+              CommandCreator.createPrintInfoCommand(
+                mediaType: paper.mediaTypeByte,
+                mediaWidthMm: paper.escIzWidthMm,
+                mediaLengthMm: paper.physicalLengthMm,
+                rasterLineCount: pageHeight,
+                pageType: isFirstPage ? 0 : 1,
+                qualityPriority: !cfg.twoColorRedBlack,
+              ),
+            );
+            if (printerSpec.advancedCutSupported) {
+              jobBuffer.add(
+                CommandCreator.createAdvancedCutCommand(
+                  twoColor: cfg.twoColorRedBlack,
+                  halfCut: cfg.halfCut,
+                  cutAtEnd: cfg.cutAtEnd,
+                  specialTape: cfg.specialTape,
+                  highResolution: cfg.highResolution,
+                ),
+              );
+            }
+            jobBuffer.add(
+              CommandCreator.createAutoCutCommand(
+                autoCut: cfg.autoCut && printerSpec.autoCutSupported,
+              ),
+            );
+            if (cfg.autoCut && printerSpec.autoCutSupported) {
+              jobBuffer.add(
+                CommandCreator.createCutIntervalCommand(cfg.cutPageInterval),
+              );
+            }
+            final effectiveFeedMarginDots = hasCustomPaper
+                ? (paper.isDieCut ? 0 : paper.feedMarginDots)
+                : cfg.feedMarginDots;
+            jobBuffer
+              ..add(
+                CommandCreator.createMarginFeedCommand(effectiveFeedMarginDots),
+              )
+              ..add(
+                CommandCreator.createCompressionModeCommand(
+                  packBits:
+                      cfg.compressPackBits && printerSpec.tiffPackBitsSupported,
+                ),
+              );
           }
-        } else {
-          final pageEndCmd = isLastPage
-              ? CommandCreator.finalPrintCommand
-              : CommandCreator.formFeedCommand;
-          jobBuffer.add(pageEndCmd);
+
+          // 4. Stream Pre-Rasterized Page Lines
+          _transitionTo(PrinterSessionState.streamingRaster);
+          jobBuffer.add(pageBytes);
+
+          // 5. Finalize Page:
+          //    - For PJ non-Mode 9: `ESC ~ \f` (`[0x1B, 0x7E, 0x0C]`) is already at the end of `pageBytes`.
+          //    - For PJ Mode 9: `ESC ^ \f` (`[0x1B, 0x5E, 0x0C]`) is appended (`RasterPrint::createRasterData` at `0x00205690`).
+          //    - For QL/PT/RJ/TD: `0x0C` FormFeed (intermediate page) or `0x1A` Final Print (last page).
+          _transitionTo(PrinterSessionState.finalizingPage);
+          if (isPjSeries) {
+            if (cfg.useMode9 && printerSpec.mode9Supported) {
+              jobBuffer.add(CommandCreator.mode9FormFeedCommand);
+            }
+            if (isLastPage) {
+              // `RasterPrint::print` (`0x00205a10` lines 212-239) restores default mode `ESC i a 0xFF`
+              jobBuffer.add(CommandCreator.setDefaultModeCommand);
+            }
+          } else {
+            final pageEndCmd = isLastPage
+                ? CommandCreator.finalPrintCommand
+                : CommandCreator.formFeedCommand;
+            jobBuffer.add(pageEndCmd);
+          }
         }
       }
 
@@ -894,10 +927,10 @@ class PrinterSession {
             );
           }
 
-          // `statusType == 0x01` (Print completed): wait for all pages in a multi-page job.
+          // `statusType == 0x01` (Print completed): wait for all output pages (pages * copies).
           if (endStatus.statusType == 0x01) {
             completedPages++;
-            if (completedPages >= pages.length) {
+            if (completedPages >= totalOutputPages) {
               break;
             }
             deadline = DateTime.now().add(cfg.statusTimeout);
